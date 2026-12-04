@@ -1,5 +1,6 @@
 "use client";
 
+import { useIncidentAttributes } from "@/components/notifications/incident-highlight";
 import { PlaceLink } from "@/components/layout/place-link";
 import { ArrowRight, Activity } from "lucide-react";
 import type { CSSProperties } from "react";
@@ -7,6 +8,7 @@ import type { OptionsByType } from "@/lib/config/presentation";
 import { number } from "@/lib/dashboard/format";
 import { signalStateColor, signalStateLabel, signalStateTone, signalWorkersLabel } from "@/lib/signal/labels";
 import { ProbeStrip } from "./probe-strip";
+import { ServiceTitle } from "./service-title";
 import "./signal-flow.css";
 
 export type SignalFlowPayload = {
@@ -28,6 +30,7 @@ export type SignalFlowPayload = {
     oldestOutboxSeconds: number | null;
     oldestInboxSeconds: number | null;
     checks: Record<string, unknown> | null;
+    flowKpis?: { id: string; displayName: string; flowKpi: "database" | "redis" | null; kpiLabel: string; tone: "good" | "warn" | "bad" | "unknown"; healthNote?: string | null }[];
   } | null;
 };
 
@@ -83,6 +86,7 @@ function JobStat({ label, value }: { label: string; value: number | null }) {
 }
 
 export function SignalFlowPanel({ data, options }: { data: SignalFlowPayload; options: OptionsByType["signal_flow"] }) {
+  const incident = useIncidentAttributes();
   const target = data.target;
   if (!target) {
     return <section className="dashboard-panel signal-flow-panel" id="signal-flow">
@@ -98,19 +102,26 @@ export function SignalFlowPanel({ data, options }: { data: SignalFlowPayload; op
     target.latencyMs !== null ? `${target.latencyMs} ms` : null,
   ].filter(Boolean).join(" · ");
 
-  return <section className="dashboard-panel signal-flow-panel traffic-panel" id="signal-flow" style={{ "--visible-rows": options.visibleRows } as CSSProperties}>
+  return <section {...incident("signal_target", target.id)} className="dashboard-panel signal-flow-panel traffic-panel" id="signal-flow" style={{ "--visible-rows": options.visibleRows } as CSSProperties}>
     <div className="panel-heading">
       <Activity aria-hidden="true" />
-      <h2>Signal · fluxo de processamento</h2>
+      <ServiceTitle status={<span className={`status-pill tone-${tone}`}><i className="status-dot" />{signalStateLabel(target.state)}</span>}><h2>Signal · fluxo de processamento</h2></ServiceTitle>
       <PlaceLink className="panel-link" href="/servicos#signal">Ver métricas<ArrowRight aria-hidden="true" /></PlaceLink>
     </div>
     <div className="signal-flow-body">
       <div className="signal-flow-top">
-        <span className={`availability-state tone-${tone}`}><i className="status-dot" />{signalStateLabel(target.state)}</span>
-        <div className="signal-flow-jobs" aria-label="Jobs do índice de conhecimento">
+        <div className={`signal-flow-jobs${(target.flowKpis?.length ?? 0) > 0 ? " is-expanded" : ""}`} aria-label="Jobs do índice de conhecimento" style={(target.flowKpis?.length ?? 0) > 0 ? { gridTemplateColumns: `repeat(${3 + (target.flowKpis?.length ?? 0)}, minmax(0, 1fr))` } : undefined}>
           <JobStat label="Em fila" value={jobs.queued} />
           <JobStat label="Rodando" value={jobs.running} />
           <JobStat label="Pendentes" value={jobs.pending} />
+          {[...(target.flowKpis ?? [])].sort((a, b) => Number(a.flowKpi === "redis") - Number(b.flowKpi === "redis")).map(item => {
+            const kind = item.flowKpi === "database" ? "Banco" : "Redis";
+            const caption = `${item.displayName}, ${kind}: ${item.kpiLabel}. Leitura do container.${item.healthNote ? ` ${item.healthNote}` : ""}`;
+            return <div key={item.id} {...incident("signal_service", item.id)} className="signal-flow-job" title={caption} aria-label={caption}>
+              <strong className={`tone-${item.tone}`}>{item.kpiLabel}</strong>
+              <span className="signal-flow-job-caption"><span className="signal-flow-job-name">{item.displayName}</span><span>{kind}</span></span>
+            </div>;
+          })}
         </div>
         {meta && <p className="signal-flow-meta">{meta}</p>}
       </div>

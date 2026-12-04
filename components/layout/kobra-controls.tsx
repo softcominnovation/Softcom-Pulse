@@ -43,6 +43,7 @@ import {
   SoundToggle,
   useSoundMuted,
   useSoundVolume,
+  playOperationalSound,
 } from "@/components/ui/sound";
 import { toast } from "@/components/ui/toast";
 import {
@@ -362,7 +363,7 @@ export function KobraControls({ publicRead = false }: { publicRead?: boolean }) 
               <SoundToggle
                 aria-label={muted ? "Ativar sons" : "Silenciar sons"}
               />
-              <span>{muted ? "Silenciados" : "Ativados"}</span>
+              <span>{muted || soundPercent === 0 ? "Silenciados" : "Ativados"}</span>
               <Badge variant="neutral" size="sm">
                 Kobra Sound
               </Badge>
@@ -372,7 +373,7 @@ export function KobraControls({ publicRead = false }: { publicRead?: boolean }) 
               <output>{soundPercent}%</output>
             </div>
             <Slider
-              min={10}
+              min={0}
               max={100}
               step={5}
               value={[soundPercent]}
@@ -391,14 +392,14 @@ export function KobraControls({ publicRead = false }: { publicRead?: boolean }) 
             </p>
             <Button
               variant="outline"
-              disabled={muted}
-              data-sound="notification"
-              onClick={() =>
-                toast({
-                  message: `Áudio de interface ativo em ${soundPercent}%.`,
-                  state: "success",
-                })
-              }
+              disabled={muted || soundPercent === 0}
+              data-sound="none"
+              onClick={() => {
+                void playOperationalSound('notification', 0.7).then(played => toast({
+                  message: played ? `Som de notificação reproduzido em ${soundPercent}%.` : 'O navegador não iniciou o som. Tente ativar o áudio novamente.',
+                  state: played ? 'success' : 'warning', sound: false,
+                }))
+              }}
             >
               <IconVolume data-icon="inline-start" />
               Testar som

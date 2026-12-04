@@ -11,8 +11,9 @@ import { getDatabase } from "../../lib/server/database.ts";
 import { getPrisma } from "../../lib/server/prisma.ts";
 import { sealEnvelope } from "../../lib/server/auth/envelope.ts";
 import { initialPresentation as initialV2, effectiveOptions } from "../../lib/config/presentation.ts";
+import { publicGet } from "../../lib/server/monitoring/public-handlers.ts";
 function initialPresentation(newId) { const document = initialV2(newId); document.schemaVersion = 1; document.screens.forEach(screen => screen.blocks.forEach(block => { delete block.options; })); return document; }
-import { publishSnapshots, markSyncFailure, readSnapshotBatch, snapshotKeys as keys } from "../../lib/server/cache/snapshots.ts";
+import { publishSnapshots, markSyncFailure, readSnapshotBatch, readResult, snapshotKeys as keys } from "../../lib/server/cache/snapshots.ts";
 import * as handlers from "../../lib/server/monitoring/handlers.ts";
 import { opaqueReference } from "../../lib/server/zabbix/observations.ts";
 import { saveVmConfig, listVmConfigs } from "../../lib/server/config/vms.ts";
@@ -22,7 +23,7 @@ import { runProbeCycle } from "../../lib/server/probe/cycle.ts";
 import { listEnabledExternalServices, purgeExternalSamples } from "../../lib/server/probe/repository.ts";
 import { probeKeys } from "../../lib/server/probe/store.ts";
 import { runVpsMonitorCycle } from "../../lib/server/vps/cycle.ts";
-import { purgeVpsSamples } from "../../lib/server/vps/repository.ts";
+import { listEnabledMonitoredVps, purgeVpsSamples } from "../../lib/server/vps/repository.ts";
 import { vpsResultKey } from "../../lib/server/vps/store.ts";
 import { runSignalMonitorCycle } from "../../lib/server/signal/cycle.ts";
 import { purgeSignalSamples } from "../../lib/server/signal/repository.ts";
@@ -111,15 +112,15 @@ test("contextual container writes verify the current VM Agent and target and ali
   assert.equal(list.find(item => item.reference === duplicate.reference).displayName, duplicate.name);
   const workloads = (await (await handlers.vmContainersGet(request(), params({ hostKey: parent.hostKey, vmKey: vm.vmKey }))).json()).data;
   assert.equal(workloads.containers[0].displayName, "Friendly app");
-  assert.equal((await handlers.servicePatch(request("/", "PATCH", { dashboardEnabled: true, context }), params({ id }))).status, 200);
+  assert.equal((await handlers.servicePatch(request("/", "PATCH", { dashboardEnabled: true, context, expectedRevision: (await getResource(id)).revision }), params({ id }))).status, 200);
   vm.linuxHostKey = other.hostKey; await publish(entries);
-  assert.equal((await handlers.servicePatch(request("/", "PATCH", { displayName: "Wrong", context }), params({ id }))).status, 409);
+  assert.equal((await handlers.servicePatch(request("/", "PATCH", { expectedRevision: (await getResource(id)).revision, displayName: "Wrong", context }), params({ id }))).status, 409);
   assert.equal((await getResource(id)).displayName, "Friendly app");
   vm.linuxHostKey = agent.hostKey; await publish(entries);
   assert.equal((await handlers.servicePost(request("/", "POST", { ...body, context: { ...context, containerReference: duplicate.reference } }))).status, 409);
   entries[keys.containers(agent.hostKey)] = []; await publish(entries);
-  assert.equal((await handlers.servicePatch(request("/", "PATCH", { displayName: "Missing", context }), params({ id }))).status, 409);
-  assert.equal((await handlers.servicePatch(request("/", "PATCH", { displayName: "Offline preference" }), params({ id }))).status, 200);
+  assert.equal((await handlers.servicePatch(request("/", "PATCH", { expectedRevision: (await getResource(id)).revision, displayName: "Missing", context }), params({ id }))).status, 409);
+  assert.equal((await handlers.servicePatch(request("/", "PATCH", { expectedRevision: (await getResource(id)).revision, displayName: "Offline preference" }), params({ id }))).status, 200);
 });
 
 let admin, cache, token, databaseCreated = false, leaseOwned = false;
@@ -131,7 +132,7 @@ const originalFetch = globalThis.fetch;
 const hostConfig = { resourceType: "host", zabbixHostKey: "asgard", dashboardEnabled: true };
 const editorEmail = "editor@pulse.test";
 const user = { id: 42, email: editorEmail, administrador: false, permissoes: [] };
-const publicTables = ["_prisma_migrations", "external_service", "external_service_sample", "monitored_resource_config", "pulse_settings", "signal_infra_link", "signal_monitor_sample", "signal_target", "standalone_vps", "vm_display_config", "vm_template_config", "vps_monitor_sample", "vps_stack"];
+const publicTables = ["_prisma_migrations", "external_service", "external_service_sample", "monitored_resource_config", "notification_change", "notification_event", "notification_incident", "notification_stream_state", "notification_target_state", "notification_webhook", "notification_webhook_delivery", "pulse_settings", "signal_infra_link", "signal_monitor_sample", "signal_service", "signal_target", "standalone_vps", "storage_config", "vm_display_config", "vm_template_config", "vps_monitor_sample", "vps_stack"];
 const request = (path = "/", method = "GET", body, auth = token) => new Request("http://localhost/api" + path, {
   method, headers: { "Content-Type": "application/json", ...(auth ? { Authorization: "Bearer " + auth } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
@@ -144,6 +145,74 @@ const metric = value => ({ value, unit: "percent", observedAt: at(), quality: "f
 const evidence = () => ({ source: "zabbix", observedAt: at(), basis: "item" });
 const host = (hostKey = "asgard") => ({ hostKey, name: hostKey, role: "unknown", availability: "reachable", metrics: { cpuUsagePercent: metric(0) }, storages: [], filesystems: [], interfaces: [], vms: [], evidence: evidence() });
 const container = (name = "evolution.1.a", hostKey = "asgard") => ({ reference: randomUUID(), hostKey, name, image: "example:1", status: "running", health: "not_configured", metrics: { cpuUsagePercent: metric(0) }, evidence: evidence(), containerId: "private-transient-id" });
+
+test("three metric migration upgrades existing choices and defaults without changing other configuration", async () => {
+  const client = await getDatabase().connect();
+  try {
+    await client.query("BEGIN");
+    await client.query(`CREATE TEMP TABLE monitored_resource_config(id int, resource_type text, presentation jsonb CONSTRAINT resource_presentation_check CHECK(presentation->'cardMetrics' IN ('["cpu","memory"]','["cpu","disk"]','["disk","memory"]'))) ON COMMIT DROP;
+      CREATE TEMP TABLE signal_service(id int, card_metrics jsonb CONSTRAINT signal_service_card_metrics_check CHECK(card_metrics IN ('["cpu","memory"]','["cpu","disk"]','["disk","memory"]'))) ON COMMIT DROP;
+      CREATE TEMP TABLE storage_config(id int, filesystem_keys jsonb, disk_warning_percent int, critical boolean) ON COMMIT DROP;
+      CREATE TEMP TABLE standalone_vps(id int, monitor_paused boolean, critical boolean) ON COMMIT DROP;
+      INSERT INTO monitored_resource_config VALUES(1,'host','{"cardMetrics":["cpu","disk"],"showCpu":true,"showMemory":false,"showDisk":true,"metricsSource":"agent"}');
+      INSERT INTO signal_service VALUES(1,'["disk","memory"]');
+      INSERT INTO storage_config VALUES(1,'["root"]',70,true);
+      INSERT INTO standalone_vps VALUES(1,true,true);`);
+    const sql = await readFile(new URL("../../prisma/migrations/20261103190000_minicard_three_metrics/migration.sql", import.meta.url), "utf8");
+    await client.query(sql);
+    assert.deepEqual((await client.query("SELECT presentation->'cardMetrics' AS metrics FROM monitored_resource_config")).rows[0].metrics, ["cpu", "disk"]);
+    assert.deepEqual((await client.query("SELECT card_metrics FROM signal_service")).rows[0].card_metrics, ["disk", "memory"]);
+    assert.deepEqual((await client.query("SELECT * FROM storage_config")).rows[0], { id: 1, filesystem_keys: ["root"], disk_warning_percent: 70, critical: true, card_metrics: ["cpu", "disk"] });
+    assert.deepEqual((await client.query("SELECT * FROM standalone_vps")).rows[0], { id: 1, monitor_paused: true, critical: true, card_metrics: null });
+    for (const metrics of [["cpu", "memory"], ["cpu", "disk"], ["disk", "memory"], ["cpu", "memory", "disk"]]) {
+      for (const table of ["signal_service", "storage_config", "standalone_vps"]) await client.query(`UPDATE ${table} SET card_metrics=$1`, [JSON.stringify(metrics)]);
+      await client.query("UPDATE monitored_resource_config SET presentation=jsonb_set(presentation,'{cardMetrics}',$1)", [JSON.stringify(metrics)]);
+    }
+    for (const metrics of [["disk", "cpu", "memory"], ["cpu", "disk", "disk"], null, ["cpu"]]) for (const table of ["signal_service", "storage_config", "standalone_vps", "monitored_resource_config"]) {
+      await client.query("SAVEPOINT invalid_choice");
+      await assert.rejects(client.query(table === "monitored_resource_config" ? "UPDATE monitored_resource_config SET presentation=jsonb_set(presentation,'{cardMetrics}',$1)" : `UPDATE ${table} SET card_metrics=$1`, [JSON.stringify(metrics)]), error => error.code === "23514");
+      await client.query("ROLLBACK TO SAVEPOINT invalid_choice");
+    }
+  } finally { await client.query("ROLLBACK"); client.release(); }
+});
+
+test("resource, Agent and VPS persist the explicit trio and legacy omitted writes preserve it", async () => {
+  const h = host("trio-resource"); await publish({ [keys.hosts]: [h] });
+  const trio = ["cpu", "memory", "disk"];
+  const created = await createResource({ ...hostConfig, zabbixHostKey: h.hostKey, presentation: { cardMetrics: trio } });
+  assert.deepEqual((await getResource(created.id)).presentation.cardMetrics, trio);
+  const changed = await updateResource(created.id, { expectedRevision: created.revision, description: "Presentation retained" });
+  assert.deepEqual(changed.presentation.cardMetrics, trio);
+  await assert.rejects(updateResource(created.id, { expectedRevision: created.revision, presentation: { cardMetrics: ["disk", "memory"] } }), error => error.status === 409);
+  await deleteResource(created.id);
+  const response = await result(await handlers.standaloneVpsPost(request("/", "POST", { ...vpsInput({ name: "Trio VPS", ip: "10.88.0.3" }), cardMetrics: trio })));
+  assert.equal(response.status, 201); const id = response.body.data.id;
+  assert.deepEqual(response.body.data.cardMetrics, trio);
+  const preserved = await result(await handlers.standaloneVpsPatch(request("/", "PATCH", { expectedRevision: 1, provider: "Updated" }), params({ id })));
+  assert.equal(preserved.status, 200); assert.deepEqual(preserved.body.data.cardMetrics, trio);
+  assert.deepEqual((await getPrisma().standaloneVps.findUniqueOrThrow({ where: { id } })).cardMetrics, trio);
+  assert.equal((await handlers.standaloneVpsPatch(request("/", "PATCH", { expectedRevision: 1, cardMetrics: null }), params({ id }))).status, 409);
+  const strip = await result(await handlers.standaloneVpsPatch(request("/", "PATCH", { expectedRevision: 2, cardMetrics: null }), params({ id })));
+  assert.equal(strip.status, 200); assert.equal(strip.body.data.cardMetrics, null);
+  assert.equal((await getPrisma().standaloneVps.findUniqueOrThrow({ where: { id } })).cardMetrics, null);
+  await handlers.standaloneVpsDelete(request("/", "DELETE"), params({ id }));
+});
+
+test("Signal service trio survives omitted PATCH and revision conflicts through its real BFF", async () => {
+  const trio = ["cpu", "memory", "disk"];
+  const target = await getPrisma().signalTarget.create({ data: { displayName: "Three metrics target", baseUrl: "https://three-metrics.example" } });
+  try {
+    const created = await result(await handlers.signalServicePost(request("/", "POST", { expectedTargetRevision: 1, displayName: "Database", servicePrefix: "trio_stack_postgres", cardMetrics: trio }), params({ id: target.id })));
+    assert.equal(created.status, 201);
+    const service = created.body.data.services[0]; assert.deepEqual(service.cardMetrics, trio);
+    assert.deepEqual((await getPrisma().signalService.findUniqueOrThrow({ where: { id: service.id } })).cardMetrics, trio);
+    const changed = await result(await handlers.signalServicePatch(request("/", "PATCH", { expectedTargetRevision: 2, expectedRevision: 1, displayName: "Friendly database" }), params({ id: target.id, serviceId: service.id })));
+    assert.equal(changed.status, 200); assert.deepEqual(changed.body.data.services[0].cardMetrics, trio);
+    assert.equal((await handlers.signalServicePatch(request("/", "PATCH", { expectedTargetRevision: 2, expectedRevision: 1, cardMetrics: ["cpu", "disk"] }), params({ id: target.id, serviceId: service.id }))).status, 409);
+    const read = await result(await handlers.signalServiceGet(request(), params({ id: target.id, serviceId: service.id })));
+    assert.equal(read.status, 200); assert.deepEqual(read.body.data.cardMetrics, trio);
+  } finally { await getPrisma().signalTarget.delete({ where: { id: target.id } }); }
+});
 
 before(async () => {
   const db = new URL(process.env.DATABASE_URL), redis = new URL(process.env.REDIS_URL);
@@ -232,21 +301,54 @@ test("presentation initialization is idempotent across clients and revision comp
   await getPrisma().$disconnect(); delete globalThis.pulsePrisma;
   assert.deepEqual(await getPresentation(), saved);
 });
+
+test("custom slot compositions persist independently per screen and reject stale or broken assignments", async () => {
+  const previous = (await getPresentation()).data;
+  const previousHosts = process.env.PULSE_PUBLIC_HOSTS, previousDemo = process.env.PULSE_DEMO_MODE;
+  try {
+    const { revision: ignored, ...settings } = initialV2(randomUUID); void ignored;
+    settings.screens.push(initialV2(randomUUID).screens[0]);
+    settings.screens.forEach((screen, index) => {
+      screen.overviewGrid = "split_custom";
+      const signal = { id: randomUUID(), type: "signal_flow", enabled: true, width: "wide", options: effectiveOptions({ type: "signal_flow" }) };
+      screen.blocks.push(signal);
+      const find = type => screen.blocks.find(block => block.type === type).id;
+      screen.overviewSlots = { topLeft: [find("highlighted_resources")], topRight: index ? [find("problems")] : [signal.id, find("problems")], bottomLeft: [find("asgard_summary")], bottomRight: index ? [signal.id] : [] };
+    });
+    const saved = await savePresentation({ expectedRevision: previous.revision, settings });
+    assert.deepEqual((await getPresentation()).data.screens.map(screen => screen.overviewSlots), settings.screens.map(screen => screen.overviewSlots));
+    const read = await result(await handlers.presentationGet(request()));
+    assert.equal(read.status, 200); assert.deepEqual(read.body.data.screens[1].overviewSlots, settings.screens[1].overviewSlots);
+    process.env.PULSE_PUBLIC_HOSTS = "public.example.test"; process.env.PULSE_DEMO_MODE = "0";
+    const publicRead = await publicGet(new Request("http://public.example.test/api/public/settings/presentation", { headers: { Host: "public.example.test" } }), ["settings", "presentation"]);
+    assert.equal(publicRead.status, 200);
+    assert.deepEqual((await publicRead.json()).data.screens.map(screen => screen.overviewSlots), settings.screens.map(screen => screen.overviewSlots));
+    await assert.rejects(savePresentation({ expectedRevision: previous.revision, settings }), error => error.code === "revision_conflict");
+    const invalid = structuredClone(settings); invalid.screens[0].overviewSlots.bottomRight = [settings.screens[1].blocks[1].id];
+    await assert.rejects(savePresentation({ expectedRevision: saved.data.revision, settings: invalid }), error => error.name === "ZodError");
+    assert.equal((await getPresentation()).data.revision, saved.data.revision);
+  } finally {
+    if (previousHosts === undefined) delete process.env.PULSE_PUBLIC_HOSTS; else process.env.PULSE_PUBLIC_HOSTS = previousHosts;
+    if (previousDemo === undefined) delete process.env.PULSE_DEMO_MODE; else process.env.PULSE_DEMO_MODE = previousDemo;
+    const { revision: ignored, ...settings } = previous; void ignored;
+    await savePresentation({ expectedRevision: (await getPresentation()).data.revision, settings });
+  }
+});
 test("CRUD HTTP contracts preserve untouched fields, reject unknown writes and keep UUID ordering", async () => {
   await publish({ [keys.hosts]: [host()], [keys.containers("asgard")]: [container()] });
   const post = await result(await handlers.servicePost(request("/monitoring/services", "POST", { resourceType: "docker_container", zabbixHostKey: "asgard", selectorType: "name_prefix", selectorValue: "evolution", displayOrder: 4, dashboardEnabled: true })));
   assert.equal(post.status, 201);
   const id = post.body.data.id;
-  const patched = await result(await handlers.servicePatch(request("/", "PATCH", { displayName: "Evolution" }), params({ id })));
+  const patched = await result(await handlers.servicePatch(request("/", "PATCH", { expectedRevision: (await getResource(id)).revision, displayName: "Evolution" }), params({ id })));
   assert.equal(patched.status, 200); assert.equal(patched.body.data.displayOrder, 4); assert.equal(patched.body.data.dashboardEnabled, true);
   assert.equal((await handlers.servicePatch(request("/", "PATCH", { cpu: 0 }), params({ id }))).status, 400);
   assert.equal((await handlers.servicePatch(request("/", "PATCH", { selectorType: "regex", selectorValue: "[" }), params({ id }))).status, 400);
   assert.equal((await handlers.serviceGet(request(), params({ id: "not-uuid" }))).status, 400);
-  assert.equal((await handlers.serviceDelete(request("/", "DELETE"), params({ id: randomUUID() }))).status, 404);
+  assert.equal((await handlers.serviceDelete(request("/", "DELETE", { expectedRevision: 1 }), params({ id: randomUUID() }))).status, 404);
   assert.equal((await handlers.servicePost(request("/", "POST", { ...hostConfig, displayOrder: -1 }))).status, 400);
   const configs = await listResources();
   assert.deepEqual(configs.map(item => item.id), [...configs].sort((a,b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id)).map(item => item.id));
-  assert.equal((await handlers.serviceDelete(request("/", "DELETE"), params({ id }))).status, 204);
+  assert.equal((await handlers.serviceDelete(request("/", "DELETE", { expectedRevision: (await getResource(id)).revision }), params({ id }))).status, 204);
 });
 test("presentation validates references and DELETE repairs every affected screen in one transaction", async () => {
   await publish({ [keys.hosts]: [host("presentation-target")] });
@@ -330,6 +432,62 @@ test("stale uses collector failure, old cycle and individual evidence age; mixed
   assert.equal((await handlers.hostsGet(request())).status, 503);
   await clearSnapshots();
 });
+test("sync failure keeps snapshots readable when Redis Lua round-trips empty extension arrays", async () => {
+  const publishedAt = at();
+  const generation = await publish({ [keys.hosts]: [host()] }, publishedAt);
+  const originalSnapshot = await cache.get(keys.hosts), ttl = await cache.ttl(keys.sync);
+  await markSyncFailure("zabbix_unavailable");
+  await markSyncFailure("collection_failed");
+  const batch = await readSnapshotBatch([keys.hosts]);
+  assert.equal(batch.generation, generation);
+  assert.equal(batch.sync.status, "failed");
+  assert.equal(batch.sync.lastSuccessfulAt, publishedAt);
+  assert.deepEqual(batch.sync.keys, [keys.hosts]);
+  assert.deepEqual(batch.sync.extensionKeys, []);
+  assert.equal(readResult(null, batch, [keys.hosts]).stale, true);
+  assert.equal(await cache.get(keys.hosts), originalSnapshot);
+  assert.ok(await cache.ttl(keys.sync) <= ttl);
+  assert.ok(await cache.ttl(keys.sync) >= ttl - 2);
+  const response = await handlers.hostsGet(request());
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).stale, true);
+});
+
+test("sync failure preserves nonempty Storage extensions and accepts legacy generations", async () => {
+  await publish({ [keys.hosts]: [host()], [keys.storages]: { fixture: true } });
+  await markSyncFailure();
+  let batch = await readSnapshotBatch([keys.hosts, keys.storages]);
+  assert.deepEqual(batch.sync.keys, [keys.hosts, keys.storages]);
+  assert.deepEqual(batch.sync.extensionKeys, [keys.storages]);
+  assert.equal(batch.snapshots.get(keys.storages).generation, batch.generation);
+  await publish({ [keys.hosts]: [host()] });
+  const legacy = JSON.parse(await cache.get(keys.sync));
+  delete legacy.data.extensionKeys;
+  await cache.set(keys.sync, JSON.stringify(legacy), { KEEPTTL: true });
+  await markSyncFailure();
+  batch = await readSnapshotBatch([keys.hosts]);
+  assert.deepEqual(batch.sync.keys, [keys.hosts]);
+  assert.equal(batch.sync.extensionKeys, undefined);
+  assert.equal(batch.sync.status, "failed");
+});
+
+test("empty sync generations survive repeated failures without accepting malformed key lists", async () => {
+  await publish({});
+  await markSyncFailure();
+  await markSyncFailure();
+  const batch = await readSnapshotBatch([keys.hosts]);
+  assert.deepEqual(batch.sync.keys, []);
+  assert.deepEqual(batch.sync.extensionKeys, []);
+  assert.equal(batch.snapshots.get(keys.hosts), null);
+  assert.equal(readResult(null, batch, [keys.hosts]).stale, true);
+  const sync = JSON.parse(await cache.get(keys.sync));
+  for (const field of ["keys", "extensionKeys"]) for (const invalid of [{ forged: true }, null, "not-an-array", [42]]) {
+    await cache.set(keys.sync, JSON.stringify({ ...sync, data: { ...sync.data, keys: [], extensionKeys: [], [field]: invalid } }), { KEEPTTL: true });
+    await assert.rejects(readSnapshotBatch([keys.hosts]), error => error.code === "cache_unavailable");
+  }
+  await clearSnapshots();
+});
+
 test("Redis outage returns sanitized 503 while presentation can still be saved in PostgreSQL", async () => {
   if (globalThis.pulseCache?.isOpen) globalThis.pulseCache.destroy(); delete globalThis.pulseCache;
   const previous = process.env.REDIS_URL; process.env.REDIS_URL = "redis://127.0.0.1:1";
@@ -610,11 +768,14 @@ test("options migration preserves identity and preferences, increments once, and
   const current = (await getPresentation()).data;
   assert.equal(current.schemaVersion, 2); assert.equal(current.revision, 41); assert.equal(current.rotation.intervalSeconds, 52);
   assert.deepEqual(current.screens.map(screen => ({ ...screen, blocks: screen.blocks.map(({ options, ...block }) => { void options; return block; }) })), legacy.screens);
-  // Frozen migration writes the 2026-10-03 option shapes; newer Zod defaults (e.g. selection/cards) resolve at read time.
+  // Frozen migration writes the 2026-10-03 shapes; new presentation defaults resolve in memory.
   for (const block of current.screens[0].blocks) {
     if (block.type === "highlighted_resources") {
       assert.deepEqual(block.options, { sortBy: "configured", sortDirection: "asc", criticalOnly: false, visibleRows: 1 });
-      assert.deepEqual(effectiveOptions(block), { sortBy: "configured", sortDirection: "asc", criticalOnly: false, visibleRows: 1, selection: "default", cards: [] });
+      assert.deepEqual(effectiveOptions(block), { cardSize: "compact", sortBy: "configured", sortDirection: "asc", criticalOnly: false, visibleRows: 1, selection: "default", cards: [] });
+    } else if (block.type === "summary") {
+      assert.deepEqual(block.options, { indicators: ["hosts", "containers_running", "containers_stopped", "problems"] });
+      assert.deepEqual(effectiveOptions(block), { ...block.options, fontScalePercent: 100 });
     } else assert.deepEqual(block.options, effectiveOptions({ type: block.type }));
   }
   await getDatabase().query(sql); assert.deepEqual((await getPresentation()).data, current);
@@ -640,6 +801,28 @@ test("v2 writes validate scope/options, preserve revisions and repair resource d
   await deleteResource(config.id); const repaired = (await getPresentation()).data;
   assert.equal(repaired.revision, current.revision + 1); assert.deepEqual(repaired.screens[0].blocks[0].options, effectiveOptions({ type: "summary" }));
 });
+test("monitor scroll startup defaults without rewriting legacy data and persists both values with revision checks", async () => {
+  const legacy = initialV2(randomUUID); delete legacy.publicMonitorAutoScrollOnLoad;
+  await getDatabase().query("UPDATE pulse_settings SET value=$1::jsonb WHERE key='dashboardPresentation'", [JSON.stringify(legacy)]);
+  const loaded = await (await handlers.presentationGet(request())).json();
+  assert.equal(loaded.data.publicMonitorAutoScrollOnLoad, true);
+  assert.equal(loaded.data.revision, legacy.revision);
+  assert.deepEqual((await getDatabase().query("SELECT value FROM pulse_settings WHERE key='dashboardPresentation'")).rows[0].value, legacy);
+  const { revision, ...settings } = loaded.data;
+  for (const [index, value] of [false, true].entries()) {
+    const saved = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision + index, settings: { ...settings, publicMonitorAutoScrollOnLoad: value } }));
+    assert.equal(saved.status, 200);
+    assert.equal((await saved.json()).data.publicMonitorAutoScrollOnLoad, value);
+    assert.equal((await getPresentation()).data.publicMonitorAutoScrollOnLoad, value);
+    assert.deepEqual((await getPresentation()).data.screens, legacy.screens);
+  }
+  const conflict = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision, settings: { ...settings, publicMonitorAutoScrollOnLoad: false } }));
+  assert.equal(conflict.status, 409);
+  const invalid = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision + 2, settings: { ...settings, publicMonitorAutoScrollOnLoad: 'false' } }));
+  assert.equal(invalid.status, 400);
+  assert.equal((await getPresentation()).data.publicMonitorAutoScrollOnLoad, true);
+});
+
 test("reading scale defaults without a database rewrite and persists through the revision-protected BFF", async () => {
   const legacy = initialV2(randomUUID); delete legacy.displayScalePercent;
   await getDatabase().query("UPDATE pulse_settings SET value=$1::jsonb WHERE key='dashboardPresentation'", [JSON.stringify(legacy)]);
@@ -659,6 +842,89 @@ test("reading scale defaults without a database rewrite and persists through the
   const invalid = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision + 1, settings: { ...settings, displayScalePercent: 150 } }));
   assert.equal(invalid.status, 400);
   assert.equal((await getPresentation()).data.displayScalePercent, 125);
+});
+
+test("three screens keep independent KPI and availability options through persistence and real overviews", async () => {
+  const current = (await getPresentation()).data;
+  const document = initialV2(randomUUID);
+  const baseline = document.screens[0];
+  document.dashboardZoomPercent = 80; document.publicMonitorZoomPercent = 70;
+  document.screens = [
+    { scale: 100, size: "compact", rows: 1 },
+    { scale: 150, size: "expanded", rows: 2 },
+    { scale: 125, size: "compact", rows: 3 },
+  ].map((options, index) => ({
+    ...structuredClone(baseline), id: randomUUID(), name: `Independent ${index + 1}`,
+    blocks: baseline.blocks.map(block => ({
+      ...structuredClone(block), id: randomUUID(),
+      options: block.type === "summary" ? { ...block.options, fontScalePercent: options.scale }
+        : block.type === "highlighted_resources" ? { ...block.options, cardSize: options.size, visibleRows: options.rows, rowMode: "manual" } : block.options,
+    })),
+  }));
+  const { revision: _revision, ...settings } = document; void _revision;
+  const saved = await handlers.presentationPut(request("/", "PUT", { expectedRevision: current.revision, settings }));
+  assert.equal(saved.status, 200);
+  const confirmed = (await saved.json()).data;
+  assert.deepEqual(confirmed.screens, document.screens);
+  for (const screen of confirmed.screens) {
+    const response = await handlers.overviewGet(request("/?screenId=" + screen.id));
+    assert.equal(response.status, 200);
+    const overview = (await response.json()).data;
+    assert.equal(overview.screenId, screen.id); assert.equal(overview.presentationRevision, confirmed.revision);
+    for (const block of screen.blocks) assert.deepEqual(overview.blocks.find(item => item.blockId === block.id).options, effectiveOptions(block));
+  }
+  // Move screen 3, then change just one of its block options. Neither sibling may change.
+  const next = structuredClone(settings), selected = next.screens[2];
+  selected.blocks.find(block => block.type === "summary").options.fontScalePercent = 110;
+  next.screens = [selected, next.screens[0], next.screens[1]];
+  assert.equal((await handlers.presentationPut(request("/", "PUT", { expectedRevision: confirmed.revision, settings: next }))).status, 200);
+  const after = (await getPresentation()).data;
+  assert.deepEqual(after.screens.slice(1), confirmed.screens.slice(0, 2));
+  assert.equal(after.dashboardZoomPercent, 80); assert.equal(after.publicMonitorZoomPercent, 70);
+  const selectedOverview = await (await handlers.overviewGet(request("/?screenId=" + selected.id))).json();
+  assert.equal(selectedOverview.data.blocks.find(block => block.type === "summary").options.fontScalePercent, 110);
+});
+
+test("manual availability rows persist per block and legacy reads do not rewrite automatic preferences", async () => {
+  const legacy = initialV2(randomUUID);
+  await getDatabase().query("UPDATE pulse_settings SET value=$1::jsonb WHERE key='dashboardPresentation'", [JSON.stringify(legacy)]);
+  const loaded = (await getPresentation()).data;
+  assert.equal(loaded.screens[0].blocks[1].options.rowMode, undefined);
+  assert.deepEqual((await getDatabase().query("SELECT value FROM pulse_settings WHERE key='dashboardPresentation'")).rows[0].value, legacy);
+  const { revision, ...settings } = loaded;
+  settings.screens[0].blocks[1].options = { ...settings.screens[0].blocks[1].options, rowMode: "manual", visibleRows: 3 };
+  const saved = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision, settings }));
+  assert.equal(saved.status, 200);
+  const current = (await getPresentation()).data;
+  assert.equal(current.screens[0].blocks[1].options.rowMode, "manual"); assert.equal(current.screens[0].blocks[1].options.visibleRows, 3);
+  assert.deepEqual(current.screens[0].blocks[0], legacy.screens[0].blocks[0]);
+  const invalid = structuredClone(settings); invalid.screens[0].blocks[1].options.rowMode = "fixed";
+  assert.equal((await handlers.presentationPut(request("/", "PUT", { expectedRevision: current.revision, settings: invalid }))).status, 400);
+  assert.equal((await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision, settings }))).status, 409);
+  assert.deepEqual((await getPresentation()).data, current);
+});
+
+test("private root zoom defaults without writes and persists independently of public zoom through the BFF", async () => {
+  const legacy = initialV2(randomUUID); delete legacy.dashboardZoomPercent; legacy.publicMonitorZoomPercent = 70;
+  await getDatabase().query("UPDATE pulse_settings SET value=$1::jsonb WHERE key='dashboardPresentation'", [JSON.stringify(legacy)]);
+  const loaded = await (await handlers.presentationGet(request())).json();
+  assert.equal(loaded.data.dashboardZoomPercent, 100); assert.equal(loaded.data.publicMonitorZoomPercent, 70);
+  assert.deepEqual((await getDatabase().query("SELECT value FROM pulse_settings WHERE key='dashboardPresentation'")).rows[0].value, legacy);
+  const { revision, ...settings } = loaded.data;
+  const saved = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision, settings: { ...settings, dashboardZoomPercent: 80 } }));
+  assert.equal(saved.status, 200);
+  const current = (await getPresentation()).data;
+  assert.equal(current.dashboardZoomPercent, 80); assert.equal(current.publicMonitorZoomPercent, 70);
+  assert.deepEqual(current.screens, legacy.screens);
+  const changedPublic = await handlers.presentationPut(request("/", "PUT", { expectedRevision: current.revision, settings: { ...settings, dashboardZoomPercent: 80, publicMonitorZoomPercent: 60 } }));
+  assert.equal(changedPublic.status, 200);
+  const latest = (await getPresentation()).data;
+  assert.equal(latest.dashboardZoomPercent, 80); assert.equal(latest.publicMonitorZoomPercent, 60);
+  const invalid = await handlers.presentationPut(request("/", "PUT", { expectedRevision: latest.revision, settings: { ...settings, dashboardZoomPercent: 151 } }));
+  assert.equal(invalid.status, 400);
+  const conflict = await handlers.presentationPut(request("/", "PUT", { expectedRevision: revision, settings }));
+  assert.equal(conflict.status, 409);
+  assert.deepEqual((await getPresentation()).data, latest);
 });
 
 test("idle presentation defaults without rewriting legacy data and saves with revision and minute validation", async () => {
@@ -792,6 +1058,16 @@ test("external history keeps one point per check and purge drops samples older t
   await handlers.externalServiceDelete(request("/", "DELETE"), params({ id }));
 });
 
+test("service and stack IDs retain their PostgreSQL UUID defaults after migrations", async () => {
+  const tables = ["external_service", "signal_service", "standalone_vps", "vps_stack"];
+  const { rows } = await getDatabase().query(`
+    SELECT table_name, column_default FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = ANY($1::text[]) AND column_name = 'id'
+    ORDER BY table_name`, [tables]);
+  assert.deepEqual(rows.map(row => row.table_name), tables);
+  for (const row of rows) assert.equal(row.column_default, "gen_random_uuid()", row.table_name);
+});
+
 test("external registration rejects unsafe URLs and stops at 100 services", async () => {
   for (const url of ["https://127.0.0.1/health", "https://localhost/health", "https://169.254.169.254/latest", "https://1.1.1.1/health?x=1"]) assert.equal((await handlers.externalServicePost(request("/", "POST", externalInput("", { url })))).status, 400);
   await getDatabase().query("INSERT INTO external_service (display_name, method, url, success_mode, auth_mode) SELECT 'Limite ' || g, 'GET', 'https://1.1.1.1/limit/' || g, 'http_status', 'none' FROM generate_series(1, 100) AS g");
@@ -837,7 +1113,7 @@ function runVpsMonitorProcess(overrides = {}, unset = []) {
 }
 const vpsInput = (extra = {}) => ({ name: "Lab", ip: "10.8.0.4", ...extra });
 
-test("standalone VPS registration keeps the monitor key local and does not change Zabbix resources", async () => {
+test("standalone VPS registration keeps the monitor key local and does not change Zabbix resources", async t => {
   const resourcesBefore = Number((await getDatabase().query("SELECT COUNT(*)::int AS total FROM monitored_resource_config")).rows[0].total);
   const servicesBefore = Number((await getDatabase().query("SELECT COUNT(*)::int AS total FROM external_service")).rows[0].total);
   const vmsBefore = Number((await getDatabase().query("SELECT COUNT(*)::int AS total FROM vm_display_config")).rows[0].total);
@@ -864,7 +1140,13 @@ test("standalone VPS registration keeps the monitor key local and does not chang
   assert.equal(monitored.body.data.apiKey, secret);
   assert.equal((await handlers.standaloneVpsPatch(request("/", "PATCH", { expectedRevision: 1, name: "Atrasado" }), params({ id }))).status, 409);
   const calls = [];
-  await runVpsMonitorCycle({ transport: async url => { calls.push(url); throw new Error("unreachable"); } });
+  const invalid = { id: randomUUID(), baseUrl: "https://192.0.2.42", apiKeyCiphertext: "invalid-key-envelope", timeoutMs: 5000 };
+  const log = t.mock.method(console, "error", () => {});
+  await runVpsMonitorCycle({ targets: [invalid, ...await listEnabledMonitoredVps()], transport: async url => { calls.push(url); throw new Error("unreachable"); } });
+  assert.deepEqual(log.mock.calls.map(call => JSON.parse(call.arguments[0])), [
+    { event: "vps_monitor_target_failed", targetRef: `standalone_vps:${invalid.id}`, reason: "vps_monitor_secret_unavailable" },
+  ]);
+  log.mock.restore();
   assert.deepEqual(calls, ["http://10.8.0.4:9100/monitor/ping/latency"]);
   const failed = await result(await handlers.standaloneVpsDetailGet(request("/"), params({ id })));
   assert.deepEqual(failed.body.data.samples, []);
@@ -1089,4 +1371,83 @@ test("Signal targets CRUD, cycle, overview cards and lock stay isolated from Zab
     assert.equal(second.code, 1);
     assert.match(second.stderr, /signal_monitor_already_running/);
   } finally { await holder.query("SELECT pg_advisory_unlock(734021011::bigint)"); await holder.end(); }
+});
+
+test("VM Agent preferences share one resource, preserve availability identity and reject stale edits", async () => {
+ const {readAgentMonitoring,saveAgentMonitoring}=await import("../../lib/server/config/agent-monitoring.ts");
+ const {parent,vm}=namedVmFixture("agent-settings-parent","999");vm.linuxHostKey="agent-settings-host";
+ const observed=new Date().toISOString(),until=new Date(Date.now()+600000).toISOString();
+ const m=(value,unit="bytes")=>({value,unit,quality:"fresh",observedAt:observed,validUntil:until});
+ const agent={...host(vm.linuxHostKey),role:"linux",metrics:{cpuUsagePercent:m(10,"percent"),memoryUsagePercent:m(20,"percent")},filesystems:[{key:opaqueReference("device",vm.linuxHostKey,"filesystems","/"),name:"/",metrics:{diskUsedBytes:m(80),diskTotalBytes:m(100)}},{key:opaqueReference("device",vm.linuxHostKey,"filesystems","/data"),name:"/data",metrics:{diskUsedBytes:m(20),diskTotalBytes:m(400)}}]};
+ await publish({[keys.hosts]:[parent,agent],[keys.host(agent.hostKey)]:agent});
+ const first=await readAgentMonitoring(agent.hostKey);assert.equal(first.resourceId,null);assert.equal(first.revision,0);
+ const input={expectedRevision:0,vmBinding:{parentHostKey:parent.hostKey,vmKey:vm.vmKey},capacity:{filesystemKeys:agent.filesystems.map(f=>f.key),independentVolumesConfirmed:true},thresholds:{cpu:70,memory:null,disk:70},cardMetrics:["cpu","disk"],critical:true};
+ const outcomes=await Promise.allSettled([saveAgentMonitoring(agent.hostKey,input),saveAgentMonitoring(agent.hostKey,input)]);
+ assert.equal(outcomes.filter(x=>x.status==="fulfilled").length,1);assert.equal(outcomes.find(x=>x.status==="rejected").reason.code,"revision_conflict");
+ const data=await readAgentMonitoring(agent.hostKey);assert.equal(data.capacity.usagePercent.value,20);assert.equal(data.settings.thresholds.disk,70);
+ const resource=await getResource(data.resourceId);assert.equal(resource.dashboardEnabled,false);assert.deepEqual(resource.presentation.cardMetrics,["cpu","disk"]);
+ assert.equal(resource.presentation.showCpu,true);assert.equal(resource.presentation.showMemory,false);assert.equal(resource.presentation.showDisk,true);
+ await assert.rejects(()=>saveAgentMonitoring(agent.hostKey,input),error=>error.code==="revision_conflict");
+ const epoch=(await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'",["resource:"+resource.id])).rows[0].epoch;
+ const changed=await updateResource(resource.id,{expectedRevision:data.revision,description:"Kept preferences",presentation:{showCpu:true}});
+ assert.equal(changed.agentMonitoring.thresholds.disk,70);assert.deepEqual(changed.presentation.cardMetrics,["cpu","disk"]);
+ await assert.rejects(()=>saveAgentMonitoring(agent.hostKey,{...input,expectedRevision:data.revision}),error=>error.code==="revision_conflict");
+ const next=await saveAgentMonitoring(agent.hostKey,{...input,expectedRevision:changed.revision,thresholds:{cpu:80,memory:null,disk:70}});
+ assert.equal(next.settings.thresholds.cpu,80);assert.equal((await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'",["resource:"+resource.id])).rows[0].epoch,epoch);
+ const hosts=(await handlers.hostsGet(request()).then(r=>r.json())).data;
+ assert.equal(hosts.find(h=>h.hostKey===agent.hostKey).agentCard.capacity.usagePercent.value,20);
+ const diskOnly={...input,expectedRevision:next.revision,capacity:{filesystemKeys:[],independentVolumesConfirmed:false},thresholds:{cpu:null,memory:null,disk:52},cardMetrics:["cpu","memory"],metricsSource:"hypervisor"};
+ const {protectedResponse}=await import("../../lib/server/bff.ts");
+ const invalid=await protectedResponse(request("/settings/agent-monitoring/"+agent.hostKey,"PUT",diskOnly),()=>saveAgentMonitoring(agent.hostKey,diskOnly));
+ assert.equal(invalid.status,400);assert.equal((await invalid.json()).error.code,"capacity_required");
+ assert.equal((await getResource(resource.id)).revision,next.revision);
+ const onlyDisk=await saveAgentMonitoring(agent.hostKey,{...diskOnly,capacity:{filesystemKeys:[agent.filesystems[0].key],independentVolumesConfirmed:false}});
+ assert.deepEqual(onlyDisk.settings.thresholds,{cpu:null,memory:null,disk:52});assert.deepEqual(onlyDisk.cardMetrics,["cpu","memory"]);
+ const swapped=await saveAgentMonitoring(agent.hostKey,{...diskOnly,expectedRevision:onlyDisk.revision,capacity:onlyDisk.settings.capacity,cardMetrics:["disk","memory"]});
+ const swappedResource=await getResource(resource.id);
+ assert.equal(swappedResource.presentation.showCpu,false);assert.equal(swappedResource.presentation.showMemory,true);assert.equal(swappedResource.presentation.showDisk,true);
+ const fixedLegacy=await updateResource(resource.id,{expectedRevision:swapped.revision,presentation:{...swappedResource.presentation,showCpu:true,showMemory:false,showDisk:true}});
+ assert.deepEqual(fixedLegacy.presentation.cardMetrics,["cpu","disk"]);assert.equal(fixedLegacy.presentation.showCpu,true);assert.equal(fixedLegacy.presentation.showMemory,false);
+ assert.deepEqual(fixedLegacy.agentMonitoring,swappedResource.agentMonitoring);assert.equal(fixedLegacy.critical,swappedResource.critical);
+ const reread=await readAgentMonitoring(agent.hostKey);assert.deepEqual(reread.cardMetrics,["cpu","disk"]);
+ assert.equal((await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'",["resource:"+resource.id])).rows[0].epoch,epoch);
+ const {getPrisma:prismaClient}=await import("../../lib/server/prisma.ts");
+ const legacyRow=await prismaClient().monitoredResourceConfig.update({where:{id:resource.id},data:{presentation:{showCpu:true,showMemory:false,showDisk:true,metricsSource:"hypervisor"}}});
+ const legacyRead=await readAgentMonitoring(agent.hostKey);assert.deepEqual(legacyRead.cardMetrics,["cpu","disk"]);
+ assert.equal((await getResource(resource.id)).revision,legacyRow.revision);
+ const sealed=await saveAgentMonitoring(agent.hostKey,{...diskOnly,expectedRevision:legacyRead.revision,capacity:legacyRead.settings.capacity,thresholds:legacyRead.settings.thresholds,cardMetrics:legacyRead.cardMetrics});
+ const sealedResource=await getResource(resource.id);assert.deepEqual(sealedResource.presentation.cardMetrics,["cpu","disk"]);
+ assert.equal(sealedResource.presentation.showCpu,true);assert.equal(sealedResource.presentation.showMemory,false);assert.equal(sealedResource.presentation.showDisk,true);
+ assert.deepEqual(sealedResource.agentMonitoring,fixedLegacy.agentMonitoring);
+ const triple=await saveAgentMonitoring(agent.hostKey,{...diskOnly,expectedRevision:sealed.revision,capacity:legacyRead.settings.capacity,thresholds:legacyRead.settings.thresholds,cardMetrics:["cpu","memory","disk"]});
+ assert.deepEqual((await getResource(resource.id)).presentation.cardMetrics,["cpu","memory","disk"]);
+ assert.deepEqual((await readAgentMonitoring(agent.hostKey)).cardMetrics,["cpu","memory","disk"]);
+ assert.deepEqual(triple.settings.thresholds,sealed.settings.thresholds);
+ assert.equal((await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'",["resource:"+resource.id])).rows[0].epoch,epoch);
+ await deleteResource(resource.id,triple.revision);
+});
+
+test("monitor text scales persist per block and screen through private and public presentation reads", async () => {
+  const previous = (await getPresentation()).data, hosts = process.env.PULSE_PUBLIC_HOSTS, demo = process.env.PULSE_DEMO_MODE;
+  try {
+    const { revision: ignored, ...settings } = initialV2(randomUUID); void ignored;
+    settings.screens.push(initialV2(randomUUID).screens[0]);
+    settings.screens[0].blocks[1].monitorFontScalePercent = 115;
+    settings.screens[1].blocks[1].monitorFontScalePercent = 200;
+    const saved = await savePresentation({ expectedRevision: previous.revision, settings });
+    const privateRead = (await getPresentation()).data;
+    assert.deepEqual(privateRead.screens.map(screen => screen.blocks.map(block => block.monitorFontScalePercent)), [[undefined,115,undefined,undefined],[undefined,200,undefined,undefined]]);
+    process.env.PULSE_PUBLIC_HOSTS = "fonts.example.test"; process.env.PULSE_DEMO_MODE = "0";
+    const response = await publicGet(new Request("http://fonts.example.test/api/public/settings/presentation", {headers:{Host:"fonts.example.test"}}), ["settings","presentation"]);
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data.screens, privateRead.screens);
+    const invalid = structuredClone(settings); invalid.screens[1].blocks[1].monitorFontScalePercent = 205;
+    await assert.rejects(savePresentation({expectedRevision:saved.data.revision,settings:invalid}), error => error.name === "ZodError");
+    assert.equal((await getPresentation()).data.revision, saved.data.revision);
+  } finally {
+    if(hosts===undefined) delete process.env.PULSE_PUBLIC_HOSTS; else process.env.PULSE_PUBLIC_HOSTS=hosts;
+    if(demo===undefined) delete process.env.PULSE_DEMO_MODE; else process.env.PULSE_DEMO_MODE=demo;
+    const {revision:ignored,...settings}=previous; void ignored;
+    await savePresentation({expectedRevision:(await getPresentation()).data.revision,settings});
+  }
 });

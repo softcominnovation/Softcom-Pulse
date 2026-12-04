@@ -1,6 +1,6 @@
 import { AxiosError, CanceledError, type AxiosInstance, type InternalAxiosRequestConfig } from "axios";
 import { isPublicPath } from "../public/paths.ts";
-import type { AuthController } from "./auth-session.ts";
+import { messageOf, type AuthController } from "./auth-session.ts";
 
 type SessionRequest = InternalAxiosRequestConfig & { sessionEpoch?: string; retried?: boolean };
 
@@ -19,6 +19,9 @@ export function installAuthInterceptors(api: AxiosInstance, auth: () => AuthCont
   api.interceptors.request.use(async (config: SessionRequest) => {
     if (typeof window !== "undefined" && isPublicPath(window.location.pathname)) {
       config.baseURL = "/api/public";
+      config.adapter = "fetch";
+      config.withCredentials = false;
+      config.withXSRFToken = false;
       const controller = auth();
       // Logged-in readers on /monitor still use the public BFF, but send the token so manager URLs can be revealed.
       if (controller.store.getState().status === "authenticated") await attachSession(config, controller);
@@ -37,8 +40,13 @@ export function installAuthInterceptors(api: AxiosInstance, auth: () => AuthCont
     if (!config?.sessionEpoch) throw error;
     const controller = auth();
     if (config.sessionEpoch !== controller.generation) throw new CanceledError();
-    if (error.response?.status !== 401) throw error;
-    if (config.retried) { await controller.invalidate(); throw error; }
+    const status = error.response?.status;
+    if (status !== 401 && status !== 431) throw error;
+    if (config.retried) {
+      if (status === 401) await controller.invalidate();
+      else controller.store.setState({ status: "unavailable", issue: messageOf(error) });
+      throw error;
+    }
     config.retried = true;
     const previous = String(config.headers.get("Authorization") ?? "").replace(/^Bearer /, "");
     await controller.refresh(previous);

@@ -1,10 +1,10 @@
 "use client";
 
-import type { SoundPatch } from '@web-kits/audio'
-import { SoundProvider, usePatch } from '@web-kits/audio/react'
+import { createPatchInstance, getMasterBus, type SoundPatch } from '@web-kits/audio'
 import { useEffect, useId, useRef, useSyncExternalStore } from 'react'
 
 import { cn } from '@/lib/utils'
+import { NotificationAudio } from '@/lib/client/notification-audio'
 
 const STORAGE_KEY = 'kobra-sound-muted'
 const VOLUME_KEY = 'kobra-sound-volume'
@@ -254,12 +254,55 @@ function jitter(cents: number) {
   return (Math.random() * 2 - 1) * cents
 }
 
-function play(patch: { play: (name: string, opts?: object) => unknown }, cue: Cue) {
-  patch.play(cue.sound, {
-    detune: (cue.detune ?? 0) + jitter(JITTER[cue.sound]),
-
-    velocity: (cue.velocity ?? 1) * (0.9 + Math.random() * 0.1),
-  })
+const soundPatch = createPatchInstance(PATCH)
+let audioContext: AudioContext | null = null
+let notificationAudio: NotificationAudio | null = null
+function getAudioContext() {
+  if (!audioContext || audioContext.state === 'closed') audioContext = getMasterBus().context as AudioContext
+  return audioContext
+}
+const voices = new Map<{ stop: (release?: number) => void }, ReturnType<typeof setTimeout>>()
+function silence() {
+  notificationAudio?.stop()
+  for (const [voice, timer] of voices) { voice.stop(0.01); clearTimeout(timer) }
+  voices.clear()
+  window.dispatchEvent(new Event('kobra:sound-silence'))
+}
+function readVolume() {
+  const raw = readPreference(VOLUME_KEY)
+  const value = raw === null ? DEFAULT_VOLUME : Number(raw)
+  return Number.isFinite(value) && value >= 0 && value <= 1 ? value : DEFAULT_VOLUME
+}
+function canAttemptOperationalSound() {
+  return typeof window !== 'undefined' && navigator.userActivation?.hasBeenActive === true
+    && readPreference(STORAGE_KEY) !== '1' && readVolume() > 0 && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+export function canPlayOperationalSound() {
+  return canAttemptOperationalSound() && !document.hidden
+}
+export async function playOperationalSound(sound: SoundName, velocity: number, eligible = () => true) {
+  if (!eligible() || !canAttemptOperationalSound() || !notificationAudio) return false
+  return notificationAudio.play(sound, readVolume() * Math.max(0, Math.min(1, velocity)), () => eligible() && canAttemptOperationalSound())
+}
+function unlockAudio() {
+  if (!canAttemptOperationalSound() || document.hidden || !navigator.userActivation?.isActive) return
+  notificationAudio?.unlock()
+  try {
+    const context = getAudioContext()
+    if (context.state !== 'running') void context.resume().catch(() => undefined)
+  } catch { /* Another trusted interaction can retry; never queue a notification. */ }
+}
+function play(cue: Cue): boolean {
+  if (!canAttemptOperationalSound() || audioContext?.state !== 'running') return false
+  try {
+    const voice = soundPatch.play(cue.sound, {
+      volume: readVolume(),
+      detune: (cue.detune ?? 0) + jitter(JITTER[cue.sound]),
+      velocity: (cue.velocity ?? 1) * (0.9 + Math.random() * 0.1),
+    })
+    voices.set(voice, setTimeout(() => voices.delete(voice), 5000))
+    return true
+  } catch { return false }
 }
 
 const TOGGLE_SLOTS = new Set([
@@ -356,6 +399,7 @@ function soundFor(target: Element, keyed = false): Cue | null {
     if (el.matches(':disabled, [aria-disabled="true"], [data-disabled]')) {
       return { sound: 'blocked' }
     }
+    if (el.dataset.sound === 'none') return null
     const cue = classify(el)
     if (cue) return cue
     el = el.parentElement?.closest<HTMLElement>(INTERACTIVE) ?? null
@@ -383,19 +427,20 @@ function sliderRange(el: HTMLElement) {
 }
 
 function SoundEffectListener() {
-  const patch = usePatch(PATCH)
   const muted = useSoundMuted()
+  const volume = useSoundVolume()
+  useEffect(() => { if (muted || volume === 0) silence() }, [muted, volume])
 
   const wasMuted = useRef(muted)
   useEffect(() => {
     const cameBack = wasMuted.current && !muted
     wasMuted.current = muted
-    if (cameBack) play(patch, { sound: 'swoosh' })
-  }, [muted, patch])
+    if (cameBack) play({ sound: 'swoosh' })
+  }, [muted])
 
   useEffect(() => {
-    if (!patch.ready) return
-
+    const media = new NotificationAudio(getAudioContext)
+    notificationAudio = media
     const TICK_GAP_MS = 28
     const TICK_LAG_MS = 60
     const DRAG_SLOP_PX = 3
@@ -416,12 +461,12 @@ function SoundEffectListener() {
       nextTickAt += TICK_GAP_MS
       const cue = { sound: 'sliderTick', detune } as const
       if (wait <= 0) {
-        play(patch, cue)
+        play(cue)
         return true
       }
       const timer = setTimeout(() => {
         queued.delete(timer)
-        play(patch, cue)
+        play(cue)
       }, wait)
       queued.add(timer)
       return true
@@ -444,15 +489,16 @@ function SoundEffectListener() {
     }
 
     const onPointerDown = (event: PointerEvent) => {
-
+      if (event.isTrusted) unlockAudio()
       if (event.button !== 0 || !(event.target instanceof Element)) return
       const cue = soundFor(event.target)
       if (!cue) return
       if (cue.sound === 'tick') grab = { x: event.clientX, y: event.clientY, dragged: false }
-      play(patch, cue)
+      play(cue)
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isTrusted) unlockAudio()
       if (event.key !== 'Enter' && event.key !== ' ') return
       if (event.repeat || !(event.target instanceof Element)) return
       const typing = event.target.matches(TEXT_ENTRY)
@@ -460,7 +506,7 @@ function SoundEffectListener() {
       const driving = event.key === 'Enter' && event.target.closest('.command-overlay')
       if (typing && !driving) return
       const cue = soundFor(event.target, true)
-      if (cue) play(patch, cue)
+      if (cue) play(cue)
     }
 
     const onPointerMove = (event: PointerEvent) => {
@@ -474,15 +520,17 @@ function SoundEffectListener() {
       grab = null
     }
 
-    const onContextMenu = () => play(patch, { sound: 'open' })
+    const onContextMenu = () => play({ sound: 'open' })
 
     // Pulse: let the official toast events use the same Kobra sound patch.
     const onToast = (event: Event) => {
-      const state = (event as CustomEvent<{ state?: string }>).detail?.state
+      const detail = (event as CustomEvent<{ state?: string; sound?: false | 'notification' | 'warning' | 'error' | 'success'; velocity?: number; operational?: boolean }>).detail
+      const state = detail?.state
+      if (detail?.sound === false || (detail?.operational && !canPlayOperationalSound())) return
       if (state === 'pending') return
       const sound: SoundName = state === 'success' ? 'success'
         : state === 'error' ? 'error' : state === 'warning' ? 'warning' : 'notification'
-      play(patch, { sound, velocity: 0.7 })
+      play({ sound: detail?.sound ?? sound, velocity: Math.max(0, Math.min(1, detail?.velocity ?? 0.7)) })
     }
 
     const onInput = (event: Event) => {
@@ -491,7 +539,7 @@ function SoundEffectListener() {
       const el = event.target
       if (!(el instanceof HTMLInputElement) || !el.closest('[data-slot="input-otp"]')) return
       const deleting = (event as InputEvent).inputType?.startsWith('delete') ?? false
-      play(patch, { sound: 'key', detune: el.value.length * 45 - (deleting ? 260 : 0) })
+      play({ sound: 'key', detune: el.value.length * 45 - (deleting ? 260 : 0) })
     }
 
     const observer = new MutationObserver((records) => {
@@ -523,11 +571,11 @@ function SoundEffectListener() {
             break
           }
           case 'data-success': {
-            if (entered) play(patch, { sound: 'success' })
+            if (entered) play({ sound: 'success' })
             break
           }
           case 'aria-invalid': {
-            if (entered) play(patch, { sound: 'error' })
+            if (entered) play({ sound: 'error' })
             break
           }
           default:
@@ -543,6 +591,7 @@ function SoundEffectListener() {
       attributeFilter: ['aria-valuenow', 'aria-invalid', 'data-success'],
     })
 
+    document.addEventListener('click', unlockAudio, true)
     document.addEventListener('pointerdown', onPointerDown, true)
     document.addEventListener('pointermove', onPointerMove, true)
     document.addEventListener('pointerup', onPointerUp, true)
@@ -551,9 +600,13 @@ function SoundEffectListener() {
     document.addEventListener('contextmenu', onContextMenu, true)
     document.addEventListener('input', onInput, true)
     window.addEventListener('kobra:toast', onToast)
+    window.addEventListener('kobra:sound-silence', stopTicking)
     return () => {
+      if (notificationAudio === media) notificationAudio = null
+      media.dispose()
       observer.disconnect()
       stopTicking()
+      document.removeEventListener('click', unlockAudio, true)
       document.removeEventListener('pointerdown', onPointerDown, true)
       document.removeEventListener('pointermove', onPointerMove, true)
       document.removeEventListener('pointerup', onPointerUp, true)
@@ -562,8 +615,10 @@ function SoundEffectListener() {
       document.removeEventListener('contextmenu', onContextMenu, true)
       document.removeEventListener('input', onInput, true)
       window.removeEventListener('kobra:toast', onToast)
+      window.removeEventListener('kobra:sound-silence', stopTicking)
+      silence()
     }
-  }, [patch])
+  }, [])
 
   return null
 }
@@ -612,6 +667,8 @@ function notify() {
 
 export function setSoundMuted(muted: boolean) {
   writePreference(STORAGE_KEY, muted ? '1' : '0')
+  if (muted) silence()
+  else unlockAudio()
   notify()
 }
 
@@ -624,31 +681,27 @@ export function useSoundMuted() {
 }
 
 export function setSoundVolume(volume: number) {
-  writePreference(VOLUME_KEY, String(volume))
+  const next = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : DEFAULT_VOLUME
+  if (next < readVolume()) silence()
+  writePreference(VOLUME_KEY, String(next))
+  if (next > 0) unlockAudio()
   notify()
 }
 
 export function useSoundVolume() {
   return useSyncExternalStore(
     subscribeMuted,
-    () => {
-      const stored = Number(readPreference(VOLUME_KEY))
-
-      return Number.isFinite(stored) && stored > 0 && stored <= 1 ? stored : DEFAULT_VOLUME
-    },
+    readVolume,
     () => DEFAULT_VOLUME,
   )
 }
 
 export function SoundEffects({ children }: { children: React.ReactNode }) {
-  const muted = useSoundMuted()
-  const volume = useSoundVolume()
-
   return (
-    <SoundProvider enabled={!muted} volume={volume}>
+    <>
       <SoundEffectListener />
       {children}
-    </SoundProvider>
+    </>
   )
 }
 
@@ -660,7 +713,9 @@ const SLASH = 'M2 2 22 22'
 
 export function SoundToggle({ className, onClick, ...props }: React.ComponentProps<'button'>) {
 
-  const muted = useSoundMuted()
+  const storedMuted = useSoundMuted()
+  const volume = useSoundVolume()
+  const muted = storedMuted || volume === 0
   const maskId = useId()
 
   return (
@@ -670,7 +725,10 @@ export function SoundToggle({ className, onClick, ...props }: React.ComponentPro
       aria-pressed={muted}
       onClick={(event) => {
         onClick?.(event)
-        if (!event.defaultPrevented) setSoundMuted(!muted)
+        if (!event.defaultPrevented) {
+          if (muted && volume === 0) setSoundVolume(DEFAULT_VOLUME)
+          setSoundMuted(!muted)
+        }
       }}
 
       data-sound="swoosh"

@@ -2,7 +2,7 @@ import { createStore } from "zustand/vanilla";
 import type { PresentationDocument } from "../config/presentation.ts";
 
 export type Screen = PresentationDocument["screens"][number];
-export const renderedBlocks = new Set(["summary", "highlighted_resources", "problems", "asgard_summary", "resource_card", "host_inventory", "container_inventory", "uptime_list", "signal_flow"]);
+export const renderedBlocks = new Set(["summary", "highlighted_resources", "problems", "asgard_summary", "resource_card", "host_inventory", "container_inventory", "uptime_list", "signal_flow", "storage_summary"]);
 export function playableScreens(document: PresentationDocument | null): Screen[] {
   return document?.screens.filter(screen => screen.enabled && screen.blocks.some(block => block.enabled && renderedBlocks.has(block.type))) ?? [];
 }
@@ -27,6 +27,8 @@ export function createPlayerStore() {
         rotating: state.rotating && screens.length > 1, notice: state.screenId && !retained ? "A tela anterior foi removida ou desabilitada. A primeira tela disponível foi selecionada." : null };
     }
     function select(id: string) {
+      // A manual screen change is an explicit presentation boundary too.
+      if (get().pending) set(apply(get().pending!));
       if (!playableScreens(get().document).some(screen => screen.id === id)) return;
       set({ screenId: id, readingPaused: true, deadline: null, remaining: duration(get().document), layoutOverride: null });
     }
@@ -53,6 +55,7 @@ export function createPlayerStore() {
       format(layout) { get().stop(); set({ layoutOverride: layout }); },
       select,
       step(direction) {
+        if (get().pending) set(apply(get().pending!));
         const state = get(), screens = playableScreens(state.document);
         if (screens.length) select(screens[(screens.findIndex(screen => screen.id === state.screenId) + direction + screens.length) % screens.length].id);
       },

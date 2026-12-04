@@ -5,15 +5,28 @@ import { isAxiosError } from "axios";
 import { api } from "@/lib/client/api";
 import { requestCanceled } from "@/lib/client/request-canceled";
 import { Button } from "@/components/ui/button";
+import { agentCapacityRequiredMessage } from "@/lib/config/agent-monitoring";
 
 export function errorText(error: unknown) {
   const code = isAxiosError(error) ? error.response?.data?.error?.code : "";
   const messages: Record<string, string> = {
+    agent_monitoring_unavailable: "Aguarde uma leitura atual e um vínculo único entre a VM e o Agent para ativar regras ou alterar volumes.",
+    agent_context_changed: "O vínculo da VM ou os volumes mudaram. Reabra o editor e revise a associação e a seleção.",
+    capacity_required: agentCapacityRequiredMessage,
+    storage_inventory_unavailable: "Aguarde uma descoberta atual de Storage para criar a configuração ou alterar os volumes e a interface.",
+    storage_capacity_unavailable: "Aguarde uma leitura atual e completa dos volumes selecionados para ativar o alerta de disco.",
+    storage_identity_unverified: "A identidade do Storage não pôde ser comprovada. Atualize a descoberta.",
+    storage_selection_unverified: "Um volume ou interface não pertence à descoberta atual deste Storage. Seu rascunho foi preservado.",
+    storage_not_found: "Este Storage não está na descoberta atual. Configurações existentes foram preservadas.",
+    invalid_storage_reference: "Uma referência de Storage não está cadastrada. Configure a máquina em Serviços e revise o bloco.",
     vm_inventory_unavailable: "Aguarde uma descoberta atual para cadastrar o nome desta VM.",
     vm_identity_unverified: "Não foi possível comprovar a identidade da VM.",
     vm_not_found: "A VM não está na descoberta operacional atual.",
     resource_context_changed: "O vínculo da VM ou o container mudou. Volte à VM e selecione o recurso novamente.",
     revision_conflict: "Esta configuração foi alterada em outra sessão. Seu rascunho foi mantido. Recarregue a versão salva e revise antes de tentar novamente.",
+    signal_service_conflict: "Este prefixo já está cadastrado neste Signal. Seu rascunho foi mantido.",
+    signal_service_kpi_conflict: "Este Signal já tem um Banco ou um Redis nessa fileira. Seu rascunho foi mantido.",
+    signal_service_limit: "O limite de 20 serviços neste Signal foi atingido.",
     resource_conflict: "Já existe uma configuração para este recurso e seletor.",
     selector_ambiguous: "O seletor encontrou mais de um container. Ajuste-o para identificar um único recurso.",
     resource_not_discovered: "Este recurso não está no inventário atual. Atualize a descoberta e selecione-o novamente.",

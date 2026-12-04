@@ -1,4 +1,6 @@
 "use client";
+import { useIncidentAttributes } from "@/components/notifications/incident-highlight";
+import { AvailabilityCardHeader } from "@/components/dashboard/availability-card-header";
 
 import { PlaceLink } from "@/components/layout/place-link";
 import type { ReactElement } from "react";
@@ -30,14 +32,14 @@ function uptimeLabel(strip: number[]) {
 }
 
 export function SignalAvailabilityCard({ item }: { item: SignalCardItem }) {
+  const incident = useIncidentAttributes();
   const paused = item.enabled === false;
   const label = paused ? "Pausado" : signalStateLabel(item.state);
   const tone = paused ? "unknown" : signalStateTone(item.state);
   const workers = paused ? "Fora da coleta" : signalWorkersLabel(item.activeInstances, item.checkedAt);
   const strip = paused ? [] : item.strip;
   const content = <>
-    <span className={`availability-state tone-${tone}`}><i className="status-dot" />{label}</span>
-    <strong className="availability-name">{item.displayName}</strong>
+    <AvailabilityCardHeader name={item.displayName} label={label} tone={tone} />
     <span className="availability-description">{item.description?.trim() || "Signal"}</span>
     <span className="probe-card-uptime">
       <ProbeStrip reasons={strip} colorFor={signalStateColor} />
@@ -47,7 +49,7 @@ export function SignalAvailabilityCard({ item }: { item: SignalCardItem }) {
       </span>
     </span>
   </>;
-  return <SignalDetails item={item} trigger={<button type="button" className="availability-card probe-card signal-card-highlight" aria-label={`Detalhes de ${item.displayName}: ${label}`}>{content}</button>} />;
+  return <SignalDetails item={item} trigger={<button {...incident("signal_target", item.id)} type="button" className="availability-card probe-card signal-card-highlight" aria-label={`Detalhes de ${item.displayName}: ${label}`}>{content}</button>} />;
 }
 
 function SignalDetails({ item, trigger }: { item: SignalCardItem; trigger: ReactElement }) {

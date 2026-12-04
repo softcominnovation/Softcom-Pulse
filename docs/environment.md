@@ -1,6 +1,12 @@
 # Ambiente e publicação
 
+## Preparação das notificações
+
+A migration `20261028010000_notification_center` deve preceder os processos atualizados: cria histórico/leitura compartilhados e checkpoints, inicializa a política e acrescenta criticidade às VPS, false por padrão. Aplicar migrations prontas com `npx prisma migrate deploy`; o entrypoint existente já realiza essa etapa. Não há env, porta, worker ou serviço adicional. Reiniciar os quatro monitores existentes com o código atualizado quando a versão for instalada. Primeira coleta estabelece estado silencioso, sem inventar histórico. Contratos e limitações em [Notificações](notifications.md).
+
 ## Versões e instalação
+
+Os testes de áudio em segundo plano incluem Chromium com janela e política de autoplay exigindo interação. No Windows, `npm run test:ui` executa a regressão com janela realmente minimizada em um perfil temporário independente, sem a emulação de foco do Playwright e sem modificar o navegador pessoal. Essa suíte de janelas nativas é exclusiva do Windows e é ignorada nos runners Linux; os testes de componentes de áudio e demais e2e continuam portáveis. Os workflows mantêm os comandos existentes. Não há novo requisito de execução para o aplicativo.
 
 Base validada em 02/10/2026: Next.js **16.3.8**, React **19.3.0**, Tailwind **4.3.3**, TypeScript **5.9.3**, Prisma **7.10.0** e cliente Redis **6.3.0**. Dependências diretas têm versões exatas; `package-lock.json` fixa a árvore.
 
@@ -123,7 +129,7 @@ Update: uma tarefa por vez, intervalo de 10s, rollback em falha. Web usa `start-
 
 ### Inicialização e imagem
 
-Dockerfile multi-stage com Node 24, OpenSSL e certificados, build standalone e processo `node` sem root. Copia explicitamente dependências de produção, CLI/engines Prisma, schema, diretório de migrations, configuração Prisma e collector. O build executa `scripts/package-collector.mjs`, que inclui fontes compartilhados, cliente Prisma gerado e dependências transitivas do worker no standalone; não depende só do tracing das rotas Next. Compõe a imagem a partir de `app_pulse`; composes, testes, documentação, Git, caches e envs locais não entram. O comando do Collector é `node --conditions=react-server collector/index.mjs`; preserva a barreira server-only dos módulos compartilhados.
+Dockerfile multi-stage com Node 24, OpenSSL, certificados e processo `node` sem root. O standalone agora inclui web, assets, quatro workers, cliente Prisma, migrations, inicializador e as dependências necessárias, sem sobrepor todo o node_modules de produção. O script `scripts/package-collector.mjs` monta esse pacote completo. A CI o compila uma vez por arquitetura nativa e reaproveita o mesmo artefato na imagem. Detalhes, cache, verificação e limites em [Build e imagem](build-release.md).
 
 `docker/entrypoint.sh` usa LF e permissão executável. Chama `docker/migrate.mjs`, que aguarda PostgreSQL e obtém advisory lock de sessão na chave exclusiva `734021001`, usando conexão dedicada. A conexão fica aberta enquanto `prisma migrate deploy` executa. Só depois do sucesso a trava é liberada e o shell usa `exec` para iniciar web/collector. Perda da conexão, timeout, sinal de encerramento ou erro do subprocesso abortam a inicialização; não executa reset nem `db push`. O encerramento alcança o subprocesso e sua árvore. Ver [locks do PostgreSQL](https://www.postgresql.org/docs/current/explicit-locking.html).
 
@@ -138,7 +144,8 @@ Os workflows publicam imagem no GHCR com `GITHUB_TOKEN`, sem webhook ou deploy d
 - Push de branch, pull request e disparo manual não são gatilhos. Não se aceitam beta, rc, sufixos adicionais ou zeros à esquerda.
 - O script valida formato e ancestralidade antes de autenticar/publicar no registry. Checkout completo e apenas leitura do Git.
 - CI executa lint, tipos, testes unitários, build, migrations, runtime, componentes e interface. PostgreSQL/Redis temporários do runner usam credenciais de teste descartáveis, sem segredo externo. O uso de containers no runner não altera o desenvolvimento local no host.
-- Buildx/QEMU publica `linux/amd64` e `linux/arm64`. Depois inspeciona o índice publicado e executa um smoke test de arquivos/dependências, UID sem root e importação do Collector com `--check` em cada arquitetura, sem conexão externa. `scripts/platform-digest.mjs` seleciona exatamente um manifesto Linux por arquitetura, exclui atestações e exige digest sha256 válido. Cada `docker run` usa esse digest próprio; o digest do índice é usado somente na inspeção. Isso evita `cannot overwrite digest` no daemon do runner.
+- A validação foi separada em jobs com limites próprios: runtime nativo por arquitetura (60 min), interface em três jobs isolados (45 min), imagem por arquitetura (30 min) e manifesto (15 min). Os aliases só são publicados após aprovação de todos os jobs. O antigo orçamento único de 90 minutos e a emulação QEMU foram substituídos; nenhum teste foi removido.
+- Buildx monta `linux/amd64` e `linux/arm64` em runners nativos, usando os artefatos validados correspondentes. Cada imagem passa pelo entrypoint/migrations e smoke de dependências, quatro workers, Sharp e UID sem root antes do push por digest. `scripts/publish-manifest.mjs` valida as duas plataformas antes de mover os aliases, monta o índice e confere os digests novamente. Ver [Build e imagem](build-release.md).
 - Permissões do workflow: `contents: read` e `packages: write`. Não há build-args de conexão ou segredo. O repositório deve permitir Actions e a publicação do pacote no GHCR.
 - Após uma release, o operador atualiza a stack pelo Portainer. Produção e desenvolvimento têm variáveis e volumes independentes.
 
@@ -151,7 +158,7 @@ A validação local de YAML, tags e artefato standalone não substitui a execuç
 Ao alterar workflows, validar também a gramática específica do GitHub Actions com `actionlint` (versão usada na correção de 02/10/2026: 1.7.12). O parse YAML e os testes de contrato não substituem essa verificação. Com a ferramenta instalada, executar:
 
 ```text
-actionlint -shellcheck= -pyflakes= .github/workflows/deploy-prod.yml .github/workflows/deploy-dev.yml
+actionlint -shellcheck= -pyflakes= .github/workflows/deploy-prod.yml .github/workflows/deploy-dev.yml .github/workflows/release.yml
 ```
 
 Esse comando valida os workflows sem exigir os analisadores opcionais de shell/Python. No Windows desta revisão, o executável está em `.cache/tools/actionlint.exe`, ignorado no Git. A ferramenta é de verificação, não uma dependência do aplicativo.
@@ -178,5 +185,7 @@ Os testes de integração criam bancos temporários com prefixos `pulse_phase01_
 Interface validada em Chromium: 320/360/390px, tablet retrato/paisagem, desktop e reflow equivalente a 200% (viewport CSS de 640px para tela de 1280px). Cores/fontes computadas, logo/favicon, labels, foco, Escape, clique fora, cancelamento, repetição da confirmação, erro/retry, texto longo, toast e alvos de toque são exercitados. Isso não equivale a homologação em todos os aparelhos físicos ou navegadores.
 
 Autenticação, shell protegido, configuração PostgreSQL, BFF e Collector Zabbix estão implementados. A fase 04 também testa PostgreSQL temporário `pulse_phase04_test_`/`pulse_runtime04_test_` e Redis DB 13/12 vazio com trava; remove somente suas próprias chaves. O runtime exercita o processo empacotado, coleta, histórico autenticado, falha, exclusão entre workers e encerramento. Fixtures não usam o Redis DB 0 nem persistem telemetria no banco pulse.
+
+Storage 01 acrescenta a migration `20261027160000_storage_configuration`. Aplicá-la antes de disponibilizar a nova configuração e atualizar Web e Collector no procedimento de publicação autorizado. Não há env ou worker novo. Após os testes em bancos temporários, a migration também foi aplicada no PostgreSQL local `pulse` em 27/10/2026, corrigindo o erro de carregamento do editor causado pela tabela ausente. Não houve deploy remoto. Consulte [Storage](storage.md).
 
 Dashboard, editores de recursos/apresentação e templates estão implementados. Aplicar a migration 20261003180000_presentation_options com `npx prisma migrate deploy` antes de disponibilizar o editor v2. Não há env nova nem reinício do Collector necessário. Ver [Administração](administration.md), [Interface](ui.md), [BFF](bff.md) e [Zabbix](zabbix.md).

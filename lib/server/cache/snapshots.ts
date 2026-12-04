@@ -6,15 +6,19 @@ import { BffError } from "../bff.ts";
 import { cacheOperation } from "../cache.ts";
 
 export const snapshotKeys = {
-  overview: "pulse:snapshot:overview", hosts: "pulse:inventory:hosts", problems: "pulse:problems:current", sync: "pulse:sync:last",
+  overview: "pulse:snapshot:overview", hosts: "pulse:inventory:hosts", storages: "pulse:inventory:storages", problems: "pulse:problems:current", sync: "pulse:sync:last",
   bindings: "pulse:source:bindings",
   containers: (hostKey: string) => "pulse:inventory:containers:" + encodeURIComponent(hostKey),
+  dockerCoverage: "pulse:inventory:docker-coverage",
   host: (hostKey: string) => "pulse:snapshot:host:" + encodeURIComponent(hostKey),
   service: (id: string) => "pulse:snapshot:service:" + id,
 };
-const keySchema = z.string().max(2048).refine(key => /^pulse:(?:snapshot:(?:overview|host:.+|service:.+)|inventory:(?:hosts|containers:.+)|problems:current|source:bindings)$/.test(key));
+const keySchema = z.string().max(2048).refine(key => /^pulse:(?:snapshot:(?:overview|host:.+|service:.+)|inventory:(?:hosts|storages|docker-coverage|containers:.+)|problems:current|source:bindings)$/.test(key));
 const envelopeSchema = z.object({ data: z.unknown(), updatedAt: isoSchema, source: z.literal("zabbix"), generation: z.uuid() });
-const syncSchema = z.object({ status: z.enum(["ok", "failed"]), lastSuccessfulAt: isoSchema.nullable(), lastAttemptAt: isoSchema.optional(), error: z.string().max(80).nullable().optional(), keys: z.array(keySchema).max(50000) });
+// Redis Lua cjson re-encodes empty arrays as {} when marking a failed cycle.
+// Accept only that empty-object representation; nonempty objects remain invalid.
+const emptyRedisArraySchema = z.strictObject({}).transform((): string[] => []);
+const syncSchema = z.object({ status: z.enum(["ok", "failed"]), lastSuccessfulAt: isoSchema.nullable(), lastAttemptAt: isoSchema.optional(), error: z.string().max(80).nullable().optional(), keys: z.union([z.array(keySchema).max(50000), emptyRedisArraySchema]), extensionKeys: z.union([z.array(z.string().max(2048)).max(50000), emptyRedisArraySchema]).optional() }).transform(sync => ({ ...sync, keys: [...new Set([...sync.keys, ...(sync.extensionKeys ?? []).filter(key => keySchema.safeParse(key).success)])] }));
 export type SnapshotEnvelope = z.infer<typeof envelopeSchema>;
 export type SnapshotBatch = { snapshots: Map<string, SnapshotEnvelope | null>; sync: z.infer<typeof syncSchema> | null; generation: string | null };
 
@@ -47,7 +51,7 @@ export async function readSnapshotBatch(keys: string[]): Promise<SnapshotBatch> 
     return { snapshots, sync, generation: syncEnvelope?.generation ?? null };
   } catch (error) {
     if (error instanceof BffError) throw error;
-    throw new BffError(503, "cache_unavailable");
+    throw new BffError(503, "cache_unavailable", error);
   }
 }
 
@@ -62,10 +66,14 @@ export async function publishSnapshots(entries: Record<string, unknown>, updated
     await cacheOperation(client => {
       const tx = client.multi();
       for (const [key, value] of Object.entries(entries)) tx.set(key, wrap(value), { EX: ttl });
-      tx.set(snapshotKeys.sync, wrap({ status: "ok", lastSuccessfulAt: updatedAt, lastAttemptAt: isoSchema.parse(lastAttemptAt), error: null, keys }), { EX: ttl });
+      // Older Web versions validate every sync.keys entry against their original
+      // allowlist. Publish extensions atomically but advertise them separately so
+      // those readers keep consuming the unchanged primary generation.
+      const extension = (key: string) => key === snapshotKeys.storages || key === snapshotKeys.dockerCoverage;
+      tx.set(snapshotKeys.sync, wrap({ status: "ok", lastSuccessfulAt: updatedAt, lastAttemptAt: isoSchema.parse(lastAttemptAt), error: null, keys: keys.filter(key => !extension(key)), extensionKeys: keys.filter(extension) }), { EX: ttl });
       return tx.exec();
     });
-  } catch { throw new BffError(503, "cache_unavailable"); }
+  } catch (error) { throw new BffError(503, "cache_unavailable", error); }
   return generation;
 }
 
@@ -87,7 +95,7 @@ export async function markSyncFailure(errorCode = "collection_failed", lastAttem
       "local raw=redis.call('GET',KEYS[1]); if raw then local v=cjson.decode(raw); v.data.status='failed'; v.data.lastAttemptAt=ARGV[3]; v.data.error=ARGV[4]; redis.call('SET',KEYS[1],cjson.encode(v),'KEEPTTL'); else redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2]); end; return 1",
       { keys: [snapshotKeys.sync], arguments: [fallback, String(ttl), lastAttemptAt, error] },
     ));
-  } catch { throw new BffError(503, "cache_unavailable"); }
+  } catch (error) { throw new BffError(503, "cache_unavailable", error); }
 }
 
 export function snapshotData<T>(batch: SnapshotBatch, key: string, schema: z.ZodType<T>, fallback: T): T {

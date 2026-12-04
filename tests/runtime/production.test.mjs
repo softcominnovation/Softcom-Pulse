@@ -11,11 +11,12 @@ import { zabbixFixture } from "../fixtures/zabbix.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { createClient } from "redis";
+import { pulseAlertTabIcon, pulseTabIcon } from "../../lib/notifications/tab-icon.ts";
 
 const root = new URL("../../", import.meta.url);
 const standalone = new URL(".next/standalone/", root);
 process.env.PLAYWRIGHT_BROWSERS_PATH ??= fileURLToPath(new URL(".cache/ms-playwright", root));
-const { chromium } = await import("@playwright/test");
+const { chromium, expect } = await import("@playwright/test");
 const authKey = randomBytes(32).toString("base64");
 const privateCanary = "pulse-private-runtime-canary-734021";
 before(async () => {
@@ -33,9 +34,12 @@ async function freePort() {
 async function withServer(environment, run) {
   const port = await freePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL("server.js", standalone))], {
-    cwd: fileURLToPath(standalone), windowsHide: true, stdio: "ignore",
+    cwd: fileURLToPath(standalone), windowsHide: true, stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, NODE_ENV: "production", PORT: String(port), HOSTNAME: "127.0.0.1", TOKEN_ENCRYPTION_KEY: authKey, ZABBIX_API_TOKEN: privateCanary, ...environment },
   });
+  let diagnostics = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", chunk => { diagnostics = (diagnostics + chunk).slice(-200000); });
   const exited = new Promise(resolve => child.once("exit", resolve));
   let spawnError;
   child.once("error", error => { spawnError = error; });
@@ -48,13 +52,36 @@ async function withServer(environment, run) {
       await delay(100);
     }
     assert.ok(ready, "Production server did not become ready.");
-    await run(base);
+    await run(base, () => diagnostics);
   } finally {
     child.kill();
     await Promise.race([exited, delay(500).then(() => { child.kill("SIGKILL"); return exited; })]);
   }
 }
-test("packaged collector publishes real Redis contracts, serves history and excludes concurrent workers", { timeout: 90000 }, async () => {
+
+test("packaged HTTP diagnostics log parser and API failures without exposing credentials or changing status", { timeout: 30000 }, async () => {
+  await withServer({}, async (base, logs) => {
+    const canary = "private-header-diagnostic-canary";
+    const rejected = await fetch(base + "/api/auth/session?secret=" + canary, { headers: { Authorization: "Bearer " + canary + "a".repeat(24000) } });
+    assert.equal(rejected.status, 431);
+    await rejected.arrayBuffer();
+    const invalid = await fetch(base + "/api/auth/session?secret=" + canary, { headers: { Authorization: "Bearer " + canary } });
+    assert.equal(invalid.status, 401);
+    assert.deepEqual(await invalid.json(), { error: { code: "session_invalid" } });
+    await expect.poll(() => logs()).toContain('"event":"application_request_failed"');
+    const events = logs().split("\n").flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+    const parseFailure = events.find(event => event.event === "http_request_rejected");
+    assert.equal(parseFailure.code, "HPE_HEADER_OVERFLOW");
+    assert.ok(parseFailure.receivedChunkBytes > parseFailure.maxHeaderBytes);
+    const appFailure = events.find(event => event.event === "application_request_failed");
+    assert.equal(appFailure.status, 401);
+    assert.equal(appFailure.requestId, invalid.headers.get("x-request-id"));
+    assert.equal(appFailure.error.reason, "invalid_envelope");
+    assert.equal(appFailure.authorizationBytes, Buffer.byteLength("Bearer " + canary));
+    assert.ok(!logs().includes(canary));
+  });
+});
+test("packaged collector publishes real Redis contracts, serves history and excludes concurrent workers", { timeout: 90000 }, async context => {
   const f = zabbixFixture(), databaseName = "pulse_runtime04_test_" + process.pid + "_" + Date.now();
   const scopeFile = new URL(".cache/" + databaseName + "-scope.json", root);
   const db = new URL(process.env.DATABASE_URL), redisUrl = new URL(process.env.REDIS_URL);
@@ -77,27 +104,42 @@ test("packaged collector publishes real Redis contracts, serves history and excl
   const worker = (args, environment, ipc = false) => {
     let output = "";
     const child = spawn(process.execPath, args, { cwd: fileURLToPath(standalone), env: { ...process.env, ...environment }, windowsHide: true, stdio: ["ignore", "pipe", "pipe", ...(ipc ? ["ipc"] : [])] }); children.add(child);
+    const label = (args.find(arg => arg.endsWith(".mjs")) ?? "collector IPC") + (["healthy", "candidate", "confirmed"].includes(args.at(-1)) ? ` ${args.at(-1)}` : "");
+    context.diagnostic(`Starting packaged worker: ${label}`);
+    const abort = () => child.kill();
+    context.signal.addEventListener("abort", abort, { once: true });
     child.stdout.on("data", data => { output += data; }); child.stderr.on("data", data => { output += data; });
-    const done = new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", code => { children.delete(child); resolve({ code, output }); }); });
+    const done = new Promise((resolve, reject) => { child.once("error", reject); child.once("exit", code => { context.signal.removeEventListener("abort", abort); children.delete(child); context.diagnostic(`Packaged worker exited: ${label} (${code})`); resolve({ code, output }); }); });
     return { child, done, output: () => output };
   };
   try {
     await admin.connect(); await admin.query('CREATE DATABASE "' + databaseName + '"'); created = true; db.pathname = "/" + databaseName;
     await cache.connect(); assert.equal(await cache.set(leaseKey, lease, { NX: true, EX: 600 }), "OK"); owned = true; assert.equal(await cache.dbSize(), 1, "Redis DB 12 must be empty");
+    touched.add("pulse:discovery:agent-candidates");
     await new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [fileURLToPath(new URL("node_modules/prisma/build/index.js", root)), "migrate", "deploy"], { cwd: fileURLToPath(root), env: { ...process.env, DATABASE_URL: db.href }, stdio: "ignore", windowsHide: true });
       child.once("error", reject); child.once("exit", code => code === 0 ? resolve() : reject(new Error("Migration failed")));
     });
-    const environment = { DATABASE_URL: db.href, REDIS_URL: redisUrl.href, API_BASE_URL: upstream.url, ZABBIX_API_URL: `http://127.0.0.1:${server.address().port}/api_jsonrpc.php`, ZABBIX_API_TOKEN: "test-zabbix-only" };
+    const environment = { DATABASE_URL: db.href, REDIS_URL: redisUrl.href, API_BASE_URL: upstream.url, ZABBIX_API_URL: `http://127.0.0.1:${server.address().port}/api_jsonrpc.php`, ZABBIX_API_TOKEN: "test-zabbix-only", TOKEN_ENCRYPTION_KEY: authKey, PULSE_EDITOR_EMAILS: "collector@example.test" };
     await writeFile(scopeFile, JSON.stringify(f.scope));
     const scope = await worker(["--conditions=react-server", "collector/configure-scope.mjs", fileURLToPath(scopeFile)], environment).done; assert.equal(scope.code, 0, scope.output);
     const check = await worker(["--conditions=react-server", "collector/index.mjs", "--check"], { ...environment, DATABASE_URL: "", REDIS_URL: "", ZABBIX_API_URL: "", ZABBIX_API_TOKEN: "" }).done;
     assert.equal(check.code, 0, check.output);
     const first = await worker(["--conditions=react-server", "collector/index.mjs", "--once"], environment).done; assert.equal(first.code, 0, first.output);
-    const sync = JSON.parse(await cache.get("pulse:sync:last")); sync.data.keys.forEach(key => touched.add(key)); touched.add("pulse:sync:last");
+    const sync = JSON.parse(await cache.get("pulse:sync:last")); [...sync.data.keys, ...(sync.data.extensionKeys ?? [])].forEach(key => touched.add(key)); touched.add("pulse:sync:last");
+    try {
+      for (const phase of ["healthy", "candidate", "confirmed"]) {
+        const result = await worker(["--conditions=react-server", fileURLToPath(new URL("tests/fixtures/notification-worker.mjs", root)), phase], environment).done;
+        assert.equal(result.code, 0, result.output);
+      }
+    } finally { for (const key of await cache.keys("pulse:*")) if (key !== leaseKey) touched.add(key); }
     await withServer(environment, async base => {
       const login = await fetch(base + "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "collector@example.test", senha: "test-password" }) });
       assert.equal(login.status, 200); const auth = { Authorization: "Bearer " + (await login.json()).accessToken };
+      const notifications = await (await fetch(base + "/api/monitoring/notifications", { headers: auth })).json();
+      assert.equal(notifications.counts.unreadCount, 3); assert.equal(notifications.counts.activeCount, 3);
+      const read = await fetch(base + "/api/monitoring/notifications/read", { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ ids: [notifications.events[0].id] }) });
+      assert.equal(read.status, 200); assert.equal((await read.json()).counts.unreadCount, 2);
       const overview = await fetch(base + "/api/dashboard/overview", { headers: auth }); assert.equal(overview.status, 200); assert.equal((await overview.json()).data.summary.containersStopped, 4);
       const hosts = await (await fetch(base + "/api/monitoring/hosts", { headers: auth })).json(); const vmKey = hosts.data[0].vms[0].vmKey;
       for (const path of ["/api/monitoring/hosts/ASGARD/history?range=7d", "/api/monitoring/hosts/ASGARD/vms/" + vmKey + "/history?range=1h"]) {
@@ -116,6 +158,10 @@ test("packaged collector publishes real Redis contracts, serves history and excl
     held.child.send("stop");
     const stopped = await held.done; assert.equal(stopped.code, 0, stopped.output);
     const resumed = await worker(["--conditions=react-server", "collector/index.mjs", "--once"], environment).done; assert.equal(resumed.code, 0, resumed.output);
+    await withServer({ ...environment, PULSE_PUBLIC_HOSTS: "127.0.0.1" }, async base => {
+      const response = await fetch(base + "/api/public/monitoring/notifications"); assert.equal(response.status, 200);
+      const restored = await response.json(); assert.equal(restored.counts.unreadCount, 2); assert.equal(restored.counts.activeCount, 3);
+    });
   } finally {
     for (const child of children) child.kill();
     await upstream.close(); await new Promise(resolve => server.close(resolve));
@@ -123,6 +169,55 @@ test("packaged collector publishes real Redis contracts, serves history and excl
     assert.match(databaseName, /^pulse_runtime04_test_\d+_\d+$/); if (created) await admin.query('DROP DATABASE "' + databaseName + '" WITH (FORCE)'); await admin.end();
     await unlink(scopeFile).catch(() => {});
   }
+});
+
+test("public monitor supports isolated iframe origins and blocked storage in production", { timeout: 60000 }, async t => {
+  const browser = await chromium.launch();
+  try {
+    // Next dev intentionally refuses opaque-origin asset requests; exercise the shipped server.
+    await withServer({ PULSE_DEMO_MODE: "1", PULSE_E2E: "", PULSE_PUBLIC_HOSTS: "127.0.0.1", DATABASE_URL: "postgresql://unused:unused@127.0.0.1:1/unused", REDIS_URL: "redis://127.0.0.1:1" }, async base => {
+      const parent = createHttpServer((request, response) => {
+        const isolated = new URL(request.url, "http://localhost").searchParams.has("isolated");
+        response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        response.end(`<!doctype html><iframe title="Pulse" ${isolated ? 'sandbox="allow-scripts"' : ""} src="${base}/monitor?compat=0" width="1366" height="768"></iframe>`);
+      });
+      await new Promise(resolve => parent.listen(0, "127.0.0.1", resolve));
+      try {
+        for (const mode of ["cross-origin", "blocked-storage", "isolated-origin"]) {
+          const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+          try {
+            if (mode === "blocked-storage") await context.addInitScript(origin => {
+              if (location.origin !== origin) return;
+              for (const key of ["localStorage", "sessionStorage"]) Object.defineProperty(window, key, {
+                configurable: true,
+                get() { throw new DOMException("Storage unavailable", "SecurityError"); },
+              });
+              Object.defineProperty(document, "cookie", { configurable: true, get() { throw new DOMException("Cookies unavailable", "SecurityError"); } });
+            }, base);
+            const page = await context.newPage(), errors = [], requests = [];
+            page.on("pageerror", error => errors.push(error.message));
+            page.on("request", request => { if (new URL(request.url()).pathname.startsWith("/api/")) requests.push(request); });
+            const loaded = page.waitForResponse(response => new URL(response.url()).pathname === "/api/public/dashboard/overview", { timeout: 12000 });
+            await page.goto(`http://127.0.0.1:${parent.address().port}/${mode === "isolated-origin" ? "?isolated" : ""}`);
+            const response = await loaded;
+            assert.equal(response.status(), 200, mode);
+            assert.ok((await response.json()).data.blocks.length > 0, mode);
+            if (mode === "isolated-origin") {
+              assert.equal((await response.request().allHeaders()).origin, "null");
+              assert.equal(response.headers()["access-control-allow-origin"], "*");
+            }
+            const frame = page.frameLocator('iframe[title="Pulse"]');
+            await frame.locator(".dashboard-blocks:not([aria-busy=true])").waitFor({ state: "visible" });
+            assert.equal(await frame.getByRole("button", { name: "Sair do modo TV", exact: true }).getAttribute("aria-pressed"), "true", mode);
+            assert.equal(await frame.getByText("Carregando as telas configuradas…", { exact: true }).count(), 0, mode);
+            assert.deepEqual(errors, [], mode);
+            assert.ok(requests.every(request => request.method() === "GET" && new URL(request.url()).pathname.startsWith("/api/public/")), mode);
+            t.diagnostic(`Production iframe loaded: ${mode}`);
+          } finally { await context.close(); }
+        }
+      } finally { await new Promise(resolve => parent.close(resolve)); }
+    });
+  } finally { await browser.close(); }
 });
 
 test("one standalone build accepts different public runtime settings", { timeout: 60000 }, async () => {
@@ -142,7 +237,8 @@ test("one standalone build accepts different public runtime settings", { timeout
         assert.ok(await page.getByText(name, { exact: true }).first().isVisible());
         assert.equal(await page.title(), name);
         assert.equal(await page.getByRole("link", { name: "Softcom Tecnologia" }).getAttribute("href"), link);
-        assert.equal((await fetch(base + "/api/health")).status, 200);
+        const health = await fetch(base + "/api/health");
+        assert.equal(health.status, 200, JSON.stringify(await health.json()));
         assert.deepEqual(errors, []);
         await page.close();
       });
@@ -162,6 +258,47 @@ test("one standalone build accepts different public runtime settings", { timeout
     });
   } finally { await browser.close(); }
 });
+test("notification favicon preserves React metadata through background and production client navigation", { timeout: 60000 }, async () => {
+  const upstream = await startAuthUpstream(), browser = await chromium.launch();
+  try {
+    await withServer({ API_BASE_URL: upstream.url, PULSE_DEMO_MODE: "1", PULSE_PUBLIC_HOSTS: "127.0.0.1" }, async base => {
+      const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+      try {
+        const page = await context.newPage(), errors = [];
+        page.on("pageerror", error => errors.push(error.stack ?? error.message));
+        await page.route("**/api/**notifications**", route => {
+          const counts = { unreadCount: 1, activeCount: 1 }, runtime = { enabled: false, deliveryRevision: "1" }, serverTime = new Date().toISOString();
+          return route.fulfill({ json: new URL(route.request().url()).pathname.endsWith("/changes")
+            ? { changes: [], nextCursor: "1", hasMore: false, counts, runtime, serverTime }
+            : { events: [], incidents: [], counts, sources: [], syncCursor: "1", nextPageCursor: null, runtime, serverTime } });
+        });
+        await page.goto(base + "/login");
+        await page.getByLabel("E-mail", { exact: true }).fill("standalone@example.test");
+        await page.getByLabel("Senha", { exact: true }).fill("test-password");
+        await page.getByRole("button", { name: "Entrar", exact: true }).click();
+        await page.waitForURL(base + "/");
+        for (const surface of ["/", "/monitor?compat=0"]) {
+          await page.goto(base + surface);
+          await expect(page.getByRole("button", { name: /^Notificações: 1 não lidas/ })).toBeVisible();
+          const icons = await page.locator('link[rel="icon"]').elementHandles();
+          assert.ok(icons.length > 0);
+          for (const hidden of [true, false, true, false]) {
+            await page.evaluate(hidden => { Object.defineProperty(document, "hidden", { configurable: true, value: hidden }); document.dispatchEvent(new Event("visibilitychange")); }, hidden);
+            await expect(page.locator('link[rel="icon"]').first()).toHaveAttribute("href", hidden ? pulseAlertTabIcon : pulseTabIcon);
+          }
+          for (const icon of icons) assert.equal(await icon.evaluate(node => node.isConnected), true);
+          for (const [destination, suffix] of [["Serviços", "/servicos"], ["Visão geral", ""], ["Infraestrutura", "/infraestrutura"], ["Visão geral", ""]]) {
+            const path = surface === "/" ? suffix || "/" : "/monitor" + suffix;
+            await Promise.all([page.waitForURL(url => url.pathname === path), page.getByRole("link", { name: destination, exact: true }).click()]);
+          }
+          await expect(page.getByRole("heading", { name: "Toda a operação. Um só lugar.", exact: true })).toBeVisible();
+          assert.deepEqual(errors, []);
+        }
+      } finally { await context.close(); }
+    });
+  } finally { await browser.close(); await upstream.close(); }
+});
+
 test("real HTTP health failure distinguishes database and cache without leaking private configuration", { timeout: 30000 }, async () => {
   const unavailableDb = new URL(process.env.DATABASE_URL);
   unavailableDb.port = "1";
@@ -210,7 +347,7 @@ test("standalone serves packaged login assets and authenticates through the BFF"
       const rotated = await fetch(base + "/api/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken: original }) });
       assert.equal(rotated.status, 200);
       const next = await rotated.json();
-      assert.deepEqual(next.user, saved.session.user);
+      assert.deepEqual(next.user, { ...saved.session.user, permissoes: [], acessos: [] });
       assert.notEqual(next.refreshToken, original);
       assert.equal((await fetch(base + "/api/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken: original }) })).status, 401);
       const closed = await fetch(base + "/api/auth/logout", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken: next.refreshToken }) });
@@ -228,7 +365,7 @@ test("standalone persists configuration across restarts and serves every protect
   for (const url of [db, redisUrl]) assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
   db.pathname = "/postgres";
   const admin = new pg.Client({ connectionString: db.href });
-  const upstream = await startAuthUpstream();
+  const upstream = await startAuthUpstream(0, { largeIdentity: true });
   let created = false, saved, auth, resourceId;
   try {
     await admin.connect(); await admin.query('CREATE DATABASE "' + dbName + '"'); created = true;
@@ -248,7 +385,22 @@ test("standalone persists configuration across restarts and serves every protect
     const environment = { DATABASE_URL: db.href, REDIS_URL: redisUrl.href, API_BASE_URL: upstream.url, PULSE_EDITOR_EMAILS: "bff-runtime@example.test" };
     await withServer(environment, async base => {
       const login = await fetch(base + "/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: "bff-runtime@example.test", senha: "test-password" }) });
-      assert.equal(login.status, 200); auth = { Authorization: "Bearer " + (await login.json()).accessToken, "Content-Type": "application/json" };
+      assert.equal(login.status, 200);
+      const pair = await login.json();
+      assert.equal(pair.user.permissoes.length, 400);
+      assert.ok(pair.accessToken.length <= 4096, "Corporate permissions and raw tokens must not inflate the private request header");
+      auth = { Authorization: "Bearer " + pair.accessToken, "Content-Type": "application/json" };
+      const identity = await fetch(base + "/api/auth/session", { headers: auth });
+      assert.equal(identity.status, 200);
+      assert.equal((await identity.json()).editor, true);
+      const notifications = await fetch(base + "/api/monitoring/notifications?limit=1&highlights=1", { headers: auth });
+      assert.equal(notifications.status, 200);
+      const rotated = await fetch(base + "/api/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken: pair.refreshToken }) });
+      assert.equal(rotated.status, 200);
+      const next = await rotated.json();
+      assert.deepEqual(next.user, pair.user);
+      assert.ok(next.accessToken.length <= 4096);
+      auth.Authorization = "Bearer " + next.accessToken;
       const uuid = randomUUID();
       const templateKey = "vm-" + "0".repeat(32);
       for (const path of ["/settings/templates", "/monitoring/templates", "/monitoring/templates/" + templateKey, "/settings/presentation", "/dashboard/overview", "/monitoring/hosts", "/monitoring/hosts/asgard", "/monitoring/hosts/asgard/history", "/monitoring/hosts/asgard/containers", "/monitoring/hosts/asgard/vms/101/history", "/monitoring/containers", "/monitoring/problems", "/monitoring/services", "/monitoring/services/" + uuid, "/monitoring/services/" + uuid + "/history"]) {
@@ -272,8 +424,8 @@ test("standalone persists configuration across restarts and serves every protect
       await cache.set(hostsKey, wrap([runtimeHost]), { EX: 120 });
       await cache.set(syncKey, wrap({ status: "ok", lastSuccessfulAt: observedAt, lastAttemptAt: observedAt, error: null, keys: [hostsKey] }), { EX: 120 });
       const post = await fetch(base + "/api/monitoring/services", { method: "POST", headers: auth, body: JSON.stringify({ resourceType: "host", zabbixHostKey: "runtime-host", displayName: "Runtime" }) });
-      assert.equal(post.status, 201); resourceId = (await post.json()).data.id;
-      const edit = await fetch(base + "/api/monitoring/services/" + resourceId, { method: "PATCH", headers: auth, body: JSON.stringify({ displayName: "Persistido" }) }); assert.equal(edit.status, 200);
+      assert.equal(post.status, 201); const registered = (await post.json()).data; resourceId = registered.id;
+      const edit = await fetch(base + "/api/monitoring/services/" + resourceId, { method: "PATCH", headers: auth, body: JSON.stringify({ expectedRevision: registered.revision, displayName: "Persistido" }) }); assert.equal(edit.status, 200);
       // Drop discovery so protected reads stay on the empty/no_data contract for this suite.
       await cache.del([hostsKey, syncKey]);
       for (const path of ["/monitoring/templates", "/monitoring/hosts", "/monitoring/containers", "/monitoring/problems", "/monitoring/services", "/monitoring/services/" + resourceId, "/monitoring/services/" + resourceId + "/history"]) {
@@ -294,7 +446,7 @@ test("standalone persists configuration across restarts and serves every protect
     await withServer(environment, async base => {
       assert.deepEqual(await (await fetch(base + "/api/settings/presentation", { headers: { ...auth, "User-Agent": "second-device" } })).json(), saved);
       const resource = await (await fetch(base + "/api/monitoring/services/" + resourceId, { headers: auth })).json(); assert.equal(resource.data.config.displayName, "Persistido");
-      assert.equal((await fetch(base + "/api/monitoring/services/" + resourceId, { method: "DELETE", headers: auth })).status, 204);
+      assert.equal((await fetch(base + "/api/monitoring/services/" + resourceId, { method: "DELETE", headers: auth, body: JSON.stringify({ expectedRevision: resource.data.config.revision }) })).status, 204);
       assert.equal((await fetch(base + "/api/monitoring/services/" + resourceId, { headers: auth })).status, 404);
     });
     const broken = new URL(db.href); broken.port = "1";

@@ -5,6 +5,7 @@ import { id, overview, presentation } from "../fixtures/dashboard";
 
 type Stack = { id: string; vpsId: string; name: string; link: string | null; notes: string | null; createdAt: string; updatedAt: string };
 type Row = {
+  cardMetrics?: ("cpu" | "memory" | "disk")[] | null;
   id: string; name: string; provider: string | null; ip: string; domain: string | null; managerUrl: string | null; baseUrl: string | null;
   monitorConfigured: boolean; enabled: boolean; dashboardEnabled: boolean; timeoutMs: number; revision: number; monitorState: string;
   reason: number | null; latencyMs: number | null; cpuPercent: number | null; memoryPercent: number | null; diskPercent: number | null;
@@ -35,7 +36,7 @@ async function installVps(page: Page) {
     record(route);
     const body = request.postDataJSON() as Record<string, unknown>;
     const row: Row = {
-      id: id(sequence++), name: String(body.name), provider: (body.provider as string | null) ?? null, ip: String(body.ip), domain: (body.domain as string | null) ?? null,
+      cardMetrics: body.cardMetrics as Row["cardMetrics"] ?? null, id: id(sequence++), name: String(body.name), provider: (body.provider as string | null) ?? null, ip: String(body.ip), domain: (body.domain as string | null) ?? null,
       managerUrl: (body.managerUrl as string | null) ?? null, baseUrl: (body.baseUrl as string | null) ?? null, monitorConfigured: Boolean(body.baseUrl && body.apiKey),
       enabled: body.enabled !== false, dashboardEnabled: body.dashboardEnabled === true, timeoutMs: Number(body.timeoutMs ?? 5000), revision: 1, monitorState: "not_configured",
       reason: null, latencyMs: null, cpuPercent: null, memoryPercent: null, diskPercent: null, checkedAt: null, strip: [], createdAt: at, updatedAt: at, stacks: [], apiKey: typeof body.apiKey === "string" && body.apiKey ? body.apiKey : null, monitorPaused: false,
@@ -79,6 +80,27 @@ async function installVps(page: Page) {
   });
   return { rows, writes };
 }
+
+for (const width of [390, 1366]) test(`VPS metric preference can select the trio and explicitly restore the availability strip at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 }); await adminFixture(page);
+  const { rows, writes } = await installVps(page);
+  await signIn(page); await page.goto("/admin/vps");
+  await page.getByRole("button", { name: "Nova VPS", exact: true }).click();
+  await page.getByLabel("Nome", { exact: true }).fill("VPS Trio"); await page.getByLabel("Endereço IP", { exact: true }).fill("10.88.0.3");
+  await expect(page.getByLabel("Métricas do minicard", { exact: true })).toHaveValue("");
+  await page.getByLabel("Métricas do minicard", { exact: true }).selectOption("cpu,memory,disk");
+  await page.getByRole("button", { name: "Salvar VPS", exact: true }).click();
+  await expect(page.getByRole("link", { name: "VPS Trio", exact: true })).toBeVisible();
+  expect(writes.at(-1)!.body!.cardMetrics).toEqual(["cpu", "memory", "disk"]);
+  // The route fixture must echo the same new field as the real repository.
+  Object.assign(rows[0], { cardMetrics: ["cpu", "memory", "disk"] });
+  await page.reload(); await page.getByRole("link", { name: "VPS Trio", exact: true }).click();
+  await page.getByRole("button", { name: "Editar", exact: true }).click();
+  await expect(page.getByLabel("Métricas do minicard", { exact: true })).toHaveValue("cpu,memory,disk");
+  await page.getByLabel("Métricas do minicard", { exact: true }).selectOption("");
+  await page.getByRole("button", { name: "Salvar VPS", exact: true }).click();
+  expect(writes.at(-1)!.body!.cardMetrics).toBeNull();
+});
 
 test("vps list keeps catalog fields and treats a missing monitor as gray", async ({ page }) => {
   await adminFixture(page);
@@ -174,7 +196,7 @@ test("vps list keeps catalog fields and treats a missing monitor as gray", async
   expect(managerCalls).toEqual([]);
 });
 
-test("highlighted vps card keeps the availability size and opens its detail", async ({ page }) => {
+for (const navigationDelayMs of [0, 6000]) test(navigationDelayMs === 0 ? "highlighted vps card keeps the availability size and opens its detail" : "highlighted vps card completes a slow detail navigation", async ({ page }) => {
   await infrastructureFixture(page);
   const at = new Date().toISOString();
   const vpsId = id(90);
@@ -191,6 +213,13 @@ test("highlighted vps card keeps the availability size and opens its detail", as
   body.data.standaloneVps = [card(row), card(live)].map(item => item as NonNullable<typeof body.data.standaloneVps>[number]);
   await page.route("**/api/dashboard/overview*", route => route.fulfill({ json: body }));
   await page.route("**/api/monitoring/standalone-vps/*", route => route.fulfill({ json: { data: detail(row) } }));
+  let navigationRequested = false;
+  if (navigationDelayMs) await page.route(url => url.pathname === `/admin/vps/${vpsId}`, async route => {
+    if (route.request().headers()["rsc"] !== "1" || route.request().headers()["next-router-prefetch"] === "1") return route.continue();
+    navigationRequested = true;
+    await new Promise(resolve => setTimeout(resolve, navigationDelayMs));
+    return route.continue();
+  });
   await signIn(page);
   await page.setViewportSize({ width: 1280, height: 800 });
   const highlight = page.getByRole("button", { name: "Detalhes de Orbit: Monitor não cadastrado, disponibilidade —", exact: true });
@@ -212,9 +241,13 @@ test("highlighted vps card keeps the availability size and opens its detail", as
   await expect(dialog.locator(".vps-snapshot .meter-value")).toHaveCount(3);
   await expect(dialog.getByText(/Núcleo/)).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
   await highlight.click();
-  await page.getByRole("link", { name: "Abrir em VPS", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/admin/vps/${vpsId}$`));
+  const open = page.getByRole("link", { name: "Abrir em VPS", exact: true }), destination = new RegExp(`/admin/vps/${vpsId}$`);
+  await expect(open).toHaveAttribute("href", `/admin/vps/${vpsId}`);
+  await Promise.all([page.waitForURL(destination), open.click()]);
+  await expect(page).toHaveURL(destination);
+  if (navigationDelayMs) expect(navigationRequested).toBe(true);
   expect(new URL(page.url()).search).toBe("");
   await expect(page.getByRole("region", { name: "Orbit", exact: true })).toContainText("Monitor não cadastrado");
 });
@@ -224,7 +257,7 @@ test("menu order keeps presentation links and parks screen rotation with the ind
   await signIn(page);
   await page.setViewportSize({ width: 1440, height: 900 });
   const labels = await page.locator(".monitoring-nav a").evaluateAll(nodes => nodes.map(node => node.textContent?.trim()));
-  expect(labels).toEqual(["Visão geral", "Infraestrutura", "Asgard & VMs", "VPS", "Serviços", "WhatsApp", "Aplicações", "Recursos", "Configurações"]);
+  expect(labels).toEqual(["Visão geral", "Infraestrutura", "Asgard & VMs", "VPS", "Serviços", "Aplicações", "Recursos", "Configurações"]);
   const rotate = page.getByRole("button", { name: "Alternar telas", exact: true });
   const screenLabel = page.locator(".screen-controls label");
   await expect(rotate).toBeVisible();
@@ -233,7 +266,7 @@ test("menu order keeps presentation links and parks screen rotation with the ind
   expect(rotateBox && labelBox && rotateBox.x < labelBox.x && Math.abs((rotateBox.y + rotateBox.height / 2) - (labelBox.y + labelBox.height / 2)) < 12).toBe(true);
   await page.getByRole("button", { name: "Modo TV", exact: true }).click();
   for (const name of ["VPS", "Aplicações", "Recursos", "Configurações"]) await expect(page.getByRole("link", { name, exact: true })).toBeHidden();
-  for (const name of ["Visão geral", "Infraestrutura", "Asgard & VMs", "Serviços", "WhatsApp"]) await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+  for (const name of ["Visão geral", "Infraestrutura", "Asgard & VMs", "Serviços"]) await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sair do modo TV", exact: true }).click();
   await page.getByRole("button", { name: "Tela cheia", exact: true }).click();
   await expect(page.getByRole("link", { name: "VPS", exact: true })).toBeHidden();

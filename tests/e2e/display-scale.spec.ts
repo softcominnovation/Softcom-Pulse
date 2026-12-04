@@ -1,9 +1,38 @@
 import { test, expect, type Page } from "@playwright/test";
 import { adminFixture } from "../fixtures/admin";
 import { signIn } from "../fixtures/infrastructure";
+import { overview } from "../fixtures/dashboard";
+import { exitNativeFullscreen } from "../fixtures/fullscreen";
 
 const scaleLabel = "Tamanho dos elementos no telão";
 const root = (page: Page) => page.locator(".dashboard-shell");
+
+test("compact ASGARD preserves VM rows with wider fonts and a long service title", async ({ page }) => {
+  const state = await adminFixture(page);
+  state.document.displayScalePercent = 125;
+  await page.route("**/api/dashboard/overview*", route => {
+    const result = overview(state.document);
+    result.data.asgardSummary.host!.displayName = "ASGARD · infraestrutura de armazenamento e virtualização";
+    return route.fulfill({ json: result });
+  });
+  await page.setViewportSize({ width: 1366, height: 768 }); await signIn(page);
+  await page.getByRole("button", { name: "Modo TV", exact: true }).click();
+  for (const font of ["Arial, sans-serif", "Verdana, sans-serif", "monospace"]) {
+    await page.addStyleTag({ content: `.dashboard-shell { font-family: ${font}; }` });
+    const heading = page.locator(".asgard-panel > .panel-heading");
+    const geometry = await heading.evaluate(node => {
+      const title = node.querySelector("h2")!.getBoundingClientRect(), status = node.querySelector(".status-pill")!.getBoundingClientRect();
+      return { titleCenter: title.y + title.height / 2, statusCenter: status.y + status.height / 2 };
+    });
+    expect(geometry.titleCenter, font).toBeCloseTo(geometry.statusCenter, 0);
+    expect(await page.locator(".vm-table-scroll").evaluate(node => node.clientHeight), font).toBeGreaterThan(65);
+    await expect(heading.getByRole("link", { name: "Ver ASGARD", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "vm-operacao-15", exact: true }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole("link", { name: "vm-operacao-15", exact: true })).toBeInViewport();
+    await expect(page.locator(".dashboard-footer")).toBeInViewport();
+  }
+  await page.screenshot({ path: ".cache/asgard-wide-title-125.png" });
+});
 
 test("reading scale previews locally, saves with presentation, resets explicitly and preserves drafts on conflicts", async ({ page }) => {
   const state = await adminFixture(page); await signIn(page); await page.goto("/admin/configuracoes");
@@ -40,7 +69,7 @@ test("TV and native fullscreen apply one shared scale; exiting, failure and deta
   await page.getByRole("button", { name: "Modo TV", exact: true }).click();
   await expect(root(page)).toHaveAttribute("data-display-scale", "120");
   expect(await page.locator(".kpi-label").first().evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBeCloseTo(normal * 1.2);
-  await page.evaluate(() => document.exitFullscreen());
+  await exitNativeFullscreen(page);
   await expect(page.getByRole("button", { name: "Tela cheia", exact: true })).toBeVisible();
   await expect(root(page)).toHaveAttribute("data-display-scale", "120");
   await page.getByRole("button", { name: "Sair do modo TV", exact: true }).click();
@@ -92,9 +121,17 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 
       await expect(page.getByRole("link", { name: "vm-operacao-15", exact: true })).toBeInViewport();
       await page.locator(".dashboard-footer").scrollIntoViewIfNeeded();
       await expect(page.locator(".dashboard-footer")).toBeInViewport();
-      const footer = await page.locator(".dashboard-footer").boundingBox();
-      const lastPanel = await page.locator(".block-problems").boundingBox();
-      expect(footer!.y).toBeGreaterThanOrEqual(lastPanel!.y + lastPanel!.height - 1);
+      // Large scales may require the documented composition scroll. A clipped
+      // panel's full box can extend below the footer without painting over it.
+      const footerClearance = await page.evaluate(() => {
+        const footer = document.querySelector('.dashboard-footer')!, grid = document.querySelector('.dashboard-blocks')!;
+        const bounds = footer.getBoundingClientRect();
+        return { gap: bounds.top - grid.getBoundingClientRect().bottom, unobstructed: footer.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2)) };
+      });
+      expect(footerClearance.gap, `Footer outside composition at ${value}%`).toBeGreaterThanOrEqual(-1);
+      expect(footerClearance.unobstructed, `Footer remains accessible at ${value}%`).toBe(true);
+      await page.locator('.dashboard-blocks').evaluate(node => { node.scrollTop = node.scrollHeight; });
+      await expect.poll(() => page.evaluate(() => document.querySelector('.dashboard-footer')!.getBoundingClientRect().top - document.querySelector('.block-problems')!.getBoundingClientRect().bottom), { message: `Last panel bottom reachable above footer at ${value}%` }).toBeGreaterThanOrEqual(-1);
       await table.evaluate(node => { node.scrollTop = 0; node.scrollLeft = 0; });
       await page.evaluate(() => window.scrollTo(0, 0));
       if (value === 110 || value === 125) await page.screenshot({ path: `.cache/scale-${viewport.width}-${value}.png`, fullPage: true });

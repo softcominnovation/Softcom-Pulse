@@ -1,4 +1,9 @@
+import { recordAgentUsage } from "../notifications/agent-usage.ts";
+import { recordStorageUsage } from "../notifications/storage-usage.ts";
 import "server-only";
+import { captureNotificationTargets } from "../notifications/http.ts";
+import { recordZabbixNotifications } from "../notifications/zabbix.ts";
+import { recordSignalServiceNotifications } from "../notifications/signal-service.ts";
 import { z } from "zod";
 import { listResources } from "../config/repository.ts";
 import { readScopeSettings, selectScope, assertHypervisor, ensureBootstrapMonitoringScope } from "./scope.ts";
@@ -12,6 +17,10 @@ import { overviewSnapshotSchema } from "../../monitoring/contracts.ts";
 import { snapshotKeys } from "../cache/snapshots.ts";
 import { discoverAgentCandidates, type AgentDiscovery } from "./discovery.ts";
 import { BffError } from "../bff.ts";
+import { collectStorage, needsStorageValue, isStorageHost } from "./storage.ts";
+import { readSnapshotBatch, snapshotData } from "../cache/snapshots.ts";
+import { storageSnapshotSchema, type StorageSnapshot } from "../../storage/contracts.ts";
+import { getPrisma } from "../prisma.ts";
 
 const hostOutput = ["hostid", "host", "name", "status"];
 const itemOutput = ["itemid", "hostid", "name", "key_", "type", "value_type", "units", "delay", "status", "state", "lastclock", "master_itemid"];
@@ -19,7 +28,7 @@ const triggerSchema = z.object({
   triggerid: z.string(),
   status: z.string(),
   hosts: z.array(z.object({ host: z.string() })),
-  items: z.array(z.object({ itemid: z.string() })),
+  items: z.array(z.object({ itemid: z.string(), key_: z.string().optional(), status: z.string().optional() })),
 });
 
 /** Keep only problems whose trigger exists and is enabled (status "0"). Disabled/missing triggers are not operational. */
@@ -39,7 +48,11 @@ export async function collectSnapshots(options: {
   now?: number;
   /** When false, skips the light discovery host.get (Collector throttles via PULSE_DISCOVERY_EVERY_N_CYCLES). Default true. */
   discover?: boolean;
+  storageHostIds?: string[];
+  previousStorage?: StorageSnapshot | null;
 } = {}) {
+  const startedAt = Date.now();
+  const notificationTargets = options.scope ? new Map() : await captureNotificationTargets();
   const rpc = options.rpc ?? zabbixCall, signal = options.signal;
   const runDiscovery = options.discover !== false;
   let settings = options.scope ?? await readScopeSettings();
@@ -57,18 +70,19 @@ export async function collectSnapshots(options: {
   const metadata = z.array(itemSchema).parse(await rpc("item.get", { hostids, output: itemOutput, selectTags: ["tag", "value"], selectPreprocessing: ["type", "params"], selectValueMap: "extend", selectItemDiscovery: ["status"], limit: 20001 }, signal));
   if (metadata.length > 20000) throw new BffError(503, "monitoring_inventory_too_large");
   assertHypervisor(metadata, scope.hosts.find(h => h.host === scope.asgardHostKey)!.hostid);
-  const selected = metadata.filter(needsValue);
+  const storageHostIds = new Set(rawHosts.filter(isStorageHost).map(host => host.hostid));
+  const selected = metadata.filter(item => needsValue(item) || storageHostIds.has(item.hostid) && needsStorageValue(item));
   const values = z.array(z.object({ itemid: z.string(), lastvalue: z.string(), lastclock: z.string(), state: z.string() })).parse(await rpc("item.get", { itemids: selected.map(i => i.itemid), output: ["itemid", "lastvalue", "lastclock", "state"], limit: 20001 }, signal));
   if (values.length !== selected.length) throw new BffError(503, "zabbix_cycle_incomplete");
   const byId = new Map(values.map(i => [i.itemid, i]));
   if (selected.some(i => !byId.has(i.itemid))) throw new BffError(503, "zabbix_cycle_incomplete");
   const items = metadata.map(item => ({ ...item, ...byId.get(item.itemid) }));
   const inventory = normalizeInventory(scope.hosts, items, scope.asgardHostKey, scope.vmLinks, options.now);
-  const rawProblems = z.array(zabbixProblemSchema).parse(await rpc("problem.get", { hostids, source: 0, object: 0, recent: false, output: ["eventid", "objectid", "name", "severity", "clock"], selectTags: ["tag", "value"], limit: 5001 }, signal));
+  const rawProblems = z.array(zabbixProblemSchema).parse(await rpc("problem.get", { hostids, source: 0, object: 0, recent: false, output: ["eventid", "objectid", "name", "severity", "clock", "suppressed"], selectTags: ["tag", "value"], limit: 5001 }, signal));
   if (rawProblems.length > 5000) throw new BffError(503, "zabbix_problems_too_large");
   const triggerids = [...new Set(rawProblems.map(problem => problem.objectid))];
   const triggerRows = rawProblems.length
-    ? z.array(triggerSchema).parse(await rpc("trigger.get", { triggerids, output: ["triggerid", "status"], selectHosts: ["host"], selectItems: ["itemid"] }, signal))
+    ? z.array(triggerSchema).parse(await rpc("trigger.get", { triggerids, output: ["triggerid", "status"], selectHosts: ["host"], selectItems: ["itemid", "key_", "status"] }, signal))
     : [];
   const activeProblems = selectActiveProblems(rawProblems, triggerRows);
   const triggers: Trigger[] = triggerRows
@@ -87,7 +101,19 @@ export async function collectSnapshots(options: {
     [snapshotKeys.bindings]: sourceBindingsSchema.parse(inventory.bindings),
   };
   for (const host of inventory.hosts) { entries[snapshotKeys.host(host.hostKey)] = host; entries[snapshotKeys.containers(host.hostKey)] = inventory.containers.filter(c => c.hostKey === host.hostKey); }
+  entries[snapshotKeys.dockerCoverage] = {
+    hosts: inventory.hosts.filter(host => host.role === "linux").map(host => ({
+      hostKey: host.hostKey, complete: false, names: [], observedAt: null, validUntil: null, reason: "coverage_unavailable",
+      disabled: scope.hosts.find(item => item.host === host.hostKey)?.status === "1",
+    })),
+  };
   for (const service of highlighted) entries[snapshotKeys.service(service.id)] = { ...service, status: service.resolution };
+  const previousStorage = options.previousStorage !== undefined ? options.previousStorage : options.scope ? null : await readSnapshotBatch([snapshotKeys.storages]).then(batch => snapshotData(batch, snapshotKeys.storages, storageSnapshotSchema.nullable(), null)).catch(() => null);
+  const knownStorageHostIds = options.storageHostIds ?? (options.scope ? [] : await getPrisma().storageConfig.findMany({ select: { zabbixHostId: true }, take: 100 }).then(rows => rows.map(row => row.zabbixHostId)).catch(() => []));
+  // Storage gets a bounded share of the existing 25s cycle. Its own timeout must
+  // leave time to publish successful primary data instead of expiring that cycle.
+  const storageSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(Math.max(1, Math.min(8000, 23000 - (Date.now() - startedAt))))]);
+  entries[snapshotKeys.storages] = await collectStorage({ rpc, hosts: scope.hosts, items, knownHostIds: knownStorageHostIds, previous: previousStorage, now: options.now ?? Date.now(), signal: storageSignal });
   let discovery: AgentDiscovery | null = null;
   if (runDiscovery && settings.scope) {
     try {
@@ -99,5 +125,33 @@ export async function collectSnapshots(options: {
       console.error(JSON.stringify({ event: "agent_discovery_failed", error: code }));
     }
   }
-  return { entries, discovery, counts: { hosts: inventory.hosts.length, vms: summary.vms, containers: inventory.containers.length, problems: activeProblems.length } };
+  const notify = async () => {
+    if (!notificationTargets.size || signal?.aborted) return;
+    const checkedAt = options.now ?? Date.now();
+    await recordZabbixNotifications({ targets: [...notificationTargets.values()], configs, inventory, hosts: scope.hosts,
+      problems: rawProblems, triggers: triggerRows, storage: storageSnapshotSchema.parse(entries[snapshotKeys.storages]), checkedAt, rpc, signal });
+    await recordAgentUsage({ targets: [...notificationTargets.values()], configs, hosts: inventory.hosts, disabledHosts: scope.hosts.filter(h => h.status === "1").map(h => h.host), checkedAt, scopeRevision: settings.scope?.revision ?? 0, signal });
+    await recordStorageUsage([...notificationTargets.values()], storageSnapshotSchema.parse(entries[snapshotKeys.storages]), checkedAt, signal);
+    const services = await getPrisma().signalService.findMany({ include: { target: { include: { links: true } } } });
+    const fresh = (until: string | null | undefined) => !!until && Date.parse(until) > checkedAt;
+    await recordSignalServiceNotifications({
+      targets: [...notificationTargets.values()],
+      services: services.map(service => ({ id: service.id, targetId: service.targetId, servicePrefix: service.servicePrefix, enabled: service.enabled })),
+      links: services.flatMap(service => service.target.links.map(link => ({ targetId: service.targetId, hostKey: link.hostKey, vmKey: link.vmKey, parentHostKey: link.parentHostKey }))),
+      hosts: inventory.hosts.map(host => ({
+        hostKey: host.hostKey, role: host.role, disabled: scope.hosts.find(item => item.host === host.hostKey)?.status === "1", readable: true,
+      })),
+      vms: inventory.hosts.flatMap(host => host.vms.map(vm => ({
+        parentHostKey: vm.parentHostKey, vmKey: vm.vmKey, linuxHostKey: vm.linuxHostKey, state: vm.state, stateFresh: fresh(vm.evidence.validUntil),
+      }))),
+      containers: inventory.containers.map(container => ({
+        hostKey: container.hostKey, name: container.name, status: container.status, statusFresh: fresh(container.evidence.validUntil),
+        health: container.health, healthFresh: fresh(container.healthValidUntil),
+        cpu: container.metrics.cpuUsagePercent?.value ?? null, memory: container.metrics.memoryUsagePercent?.value ?? null, uptimeSeconds: container.metrics.uptimeSeconds?.value ?? null,
+      })),
+      coverage: inventory.hosts.filter(host => host.role === "linux").map(host => ({ hostKey: host.hostKey, complete: false, fresh: false, names: [] as string[] })),
+      checkedAt, signal,
+    });
+  };
+  return { entries, discovery, notify, counts: { hosts: inventory.hosts.length, vms: summary.vms, containers: inventory.containers.length, problems: activeProblems.length } };
 }

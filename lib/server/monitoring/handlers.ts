@@ -2,7 +2,10 @@ import "server-only";
 import { z } from "zod";
 import { hostKeySchema, uuidSchema, historyRangeSchema } from "../../config/resources.ts";
 import { createResource, updateResource, deleteResource, getPresentation, savePresentation, getResource, listResources } from "../config/repository.ts";
-import { jsonBody, protectedResponse, queryParams } from "../bff.ts";
+import { BffError, jsonBody, protectedResponse, queryParams } from "../bff.ts";
+import { storageKeySchema } from "../../config/storages.ts";
+import { listStorageConfigs, saveStorageConfig } from "../config/storages.ts";
+import { readStorage, readStorages } from "./storages.ts";
 import { readHosts, readHost, readContainers, readProblems, readServices, readOverview, readHistory } from "./read.ts";
 import { templateKeySchema } from "../../config/templates.ts";
 import { listTemplateConfigs, saveTemplateConfig } from "../config/templates.ts";
@@ -19,8 +22,8 @@ import { createStandaloneVps, createVpsStack, deleteStandaloneVps, deleteVpsStac
 import { deleteMonitoringScopeLink, postMonitoringScopeLink, readMonitoringScopeDocument } from "../config/monitoring-scope.ts";
 import { signalHistoryRangeSchema } from "../../config/signal-targets.ts";
 import {
-  addSignalInfraLink, createSignalTarget, deleteSignalTarget, getSignalTarget, listSignalTargets,
-  removeSignalInfraLink, signalTargetHistory, updateSignalTarget,
+  addSignalInfraLink, createSignalService, createSignalTarget, deleteSignalService, deleteSignalTarget, getSignalTarget, listSignalServiceCandidates, listSignalTargets,
+  removeSignalInfraLink, signalServicesForAudience, signalTargetHistory, updateSignalService, updateSignalTarget,
 } from "../signal/repository.ts";
 import {
   buildDemoConfiguredResources,
@@ -45,6 +48,24 @@ import {
 
 type Params<K extends string> = { params: Promise<Record<K, string>> };
 const emptyQuery = z.strictObject({});
+export function storagesGet(request: Request) {
+  return protectedResponse(request, async () => { queryParams(request, emptyQuery); return readStorages(); });
+}
+export function storageGet(request: Request, context: Params<"storageKey">) {
+  return protectedResponse(request, async () => { queryParams(request, emptyQuery); return readStorage(storageKeySchema.parse((await context.params).storageKey)); });
+}
+export function storageSettingsGet(request: Request) {
+  return protectedResponse(request, async editor => {
+    if (!editor) throw new BffError(403, "forbidden");
+    queryParams(request, emptyQuery); return { data: await listStorageConfigs() };
+  });
+}
+export function storageSettingsPut(request: Request, context: Params<"storageKey">) {
+  return protectedResponse(request, async () => {
+    queryParams(request, emptyQuery);
+    return { data: await saveStorageConfig(storageKeySchema.parse((await context.params).storageKey), await jsonBody(request)) };
+  });
+}
 const historyQuery = z.strictObject({ range: historyRangeSchema.default("1h") });
 
 const demoEnv = <T>(data: T) => ({
@@ -266,7 +287,7 @@ export function servicePatch(request: Request, context: Params<"id">) {
   return protectedResponse(request, async () => {
     queryParams(request, emptyQuery);
     const id = uuidSchema.parse((await context.params).id);
-    const { context: origin, ...body } = z.object({ context: resourceContextSchema.optional() }).passthrough().parse(await jsonBody(request));
+    const { context: origin, ...body } = z.object({ context: resourceContextSchema.optional(), expectedRevision: z.number().int().positive() }).passthrough().parse(await jsonBody(request));
     if (isDemoMode()) {
       const existing = buildDemoResourceConfigs().find(r => r.id === id) ?? buildDemoResourceConfigs()[0];
       return { data: { ...existing, ...body, id, updatedAt: new Date().toISOString() } };
@@ -279,7 +300,8 @@ export function serviceDelete(request: Request, context: Params<"id">) {
     queryParams(request, emptyQuery);
     const id = uuidSchema.parse((await context.params).id);
     if (isDemoMode()) return;
-    return deleteResource(id);
+    const body = z.strictObject({ expectedRevision: z.number().int().positive() }).parse(await jsonBody(request));
+    return deleteResource(id, body.expectedRevision);
   }, 204);
 }
 export function externalServicesGet(request: Request) {
@@ -424,10 +446,11 @@ export function externalServiceHistoryGet(request: Request, context: Params<"id"
   });
 }
 export function signalTargetsGet(request: Request) {
-  return protectedResponse(request, async () => {
+  return protectedResponse(request, async editor => {
     queryParams(request, emptyQuery);
     if (isDemoMode()) return { data: buildDemoSignalTargets() };
-    return { data: await listSignalTargets() };
+    const data = await listSignalTargets();
+    return { data: data.map(item => signalServicesForAudience(item, editor)) };
   });
 }
 export function signalTargetPost(request: Request) {
@@ -442,14 +465,14 @@ export function signalTargetPost(request: Request) {
   }, 201);
 }
 export function signalTargetGet(request: Request, context: Params<"id">) {
-  return protectedResponse(request, async () => {
+  return protectedResponse(request, async editor => {
     queryParams(request, emptyQuery);
     const id = uuidSchema.parse((await context.params).id);
     if (isDemoMode()) {
       const list = buildDemoSignalTargets();
       return { data: list.find(t => t.id === id) ?? list[0] };
     }
-    return { data: await getSignalTarget(id) };
+    return { data: signalServicesForAudience(await getSignalTarget(id), editor) };
   });
 }
 export function signalTargetPatch(request: Request, context: Params<"id">) {
@@ -504,6 +527,61 @@ export function signalInfraLinkDelete(request: Request, context: Params<"id" | "
       return { data: { ...existing, links: existing.links.filter(l => l.id !== linkId), revision: existing.revision + 1 } };
     }
     return { data: await removeSignalInfraLink(id, linkId, body) };
+  });
+}
+export function signalServicePost(request: Request, context: Params<"id">) {
+  return protectedResponse(request, async () => {
+    queryParams(request, emptyQuery);
+    const id = uuidSchema.parse((await context.params).id);
+    const body = await jsonBody(request);
+    if (isDemoMode()) return { data: buildDemoSignalTargets()[0] };
+    return { data: await createSignalService(id, body) };
+  }, 201);
+}
+export function signalServiceGet(request: Request, context: Params<"id" | "serviceId">) {
+  return protectedResponse(request, async editor => {
+    queryParams(request, emptyQuery);
+    const route = await context.params;
+    const targetId = uuidSchema.parse(route.id);
+    const serviceId = uuidSchema.parse(route.serviceId);
+    if (isDemoMode()) {
+      const list = buildDemoSignalTargets();
+      const target = list.find(item => item.id === targetId) ?? list[0];
+      const service = (target.services as { id: string; enabled: boolean }[]).find(item => item.id === serviceId);
+      if (!service || (!editor && (!target.enabled || !service.enabled))) throw new BffError(404, "not_found");
+      return { data: service };
+    }
+    const target = await getSignalTarget(targetId);
+    const service = target.services.find(item => item.id === serviceId);
+    if (!service || (!editor && (!target.enabled || !service.enabled))) throw new BffError(404, "not_found");
+    return { data: service };
+  });
+}
+export function signalServicePatch(request: Request, context: Params<"id" | "serviceId">) {
+  return protectedResponse(request, async () => {
+    queryParams(request, emptyQuery);
+    const route = await context.params;
+    const body = await jsonBody(request);
+    if (isDemoMode()) return { data: buildDemoSignalTargets()[0] };
+    return { data: await updateSignalService(uuidSchema.parse(route.id), uuidSchema.parse(route.serviceId), body) };
+  });
+}
+export function signalServiceDelete(request: Request, context: Params<"id" | "serviceId">) {
+  return protectedResponse(request, async () => {
+    queryParams(request, emptyQuery);
+    const route = await context.params;
+    const body = await jsonBody(request);
+    if (isDemoMode()) return { data: buildDemoSignalTargets()[0] };
+    return { data: await deleteSignalService(uuidSchema.parse(route.id), uuidSchema.parse(route.serviceId), body) };
+  });
+}
+export function signalServiceCandidatesGet(request: Request, context: Params<"id">) {
+  return protectedResponse(request, async editor => {
+    queryParams(request, emptyQuery);
+    if (!editor) throw new BffError(403, "editor_required");
+    const id = uuidSchema.parse((await context.params).id);
+    if (isDemoMode()) return { data: [], truncated: false, coverageReason: "coverage_unavailable" };
+    return listSignalServiceCandidates(id);
   });
 }
 export function hostHistoryGet(request: Request, context: Params<"hostKey">) {

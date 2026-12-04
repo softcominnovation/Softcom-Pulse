@@ -1,4 +1,10 @@
 "use client";
+import { useIncidentAttributes } from "@/components/notifications/incident-highlight";
+import { AvailabilityCardHeader } from "@/components/dashboard/availability-card-header";
+import { AgentMonitoringDialog } from "@/components/admin/agent-monitoring";
+import { CardReadings } from "@/components/dashboard/card-readings";
+import { cardMetricsSchema } from "@/lib/config/agent-monitoring";
+import { TargetNotificationSettings } from "@/components/notifications/settings";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Pause, Pencil, Play, Plus, Trash2, Unlink } from "lucide-react";
@@ -10,7 +16,7 @@ import { api } from "@/lib/client/api";
 import { requestCanceled } from "@/lib/client/request-canceled";
 import { signalInfraRoles, signalTargetWriteSchema } from "@/lib/config/signal-targets";
 import { hostSchema } from "@/lib/monitoring/contracts";
-import { number, timestamp } from "@/lib/dashboard/format";
+import { timestamp } from "@/lib/dashboard/format";
 import { ProbeStrip } from "@/components/dashboard/probe-strip";
 import { ConfirmationDialog } from "@/components/confirmation-dialog";
 import { Button } from "@/components/ui/button";
@@ -18,9 +24,12 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, Dia
 import { Check, Field, errorText, useMutation } from "@/components/admin/shared";
 import { signalStateColor, signalStateLabel, signalStateTone, signalWorkersLabel } from "@/lib/signal/labels";
 import { useCanEdit } from "@/store/auth.store";
+import { ServiceTitle } from "@/components/dashboard/service-title";
+import { SignalClusterServices, type ClusterService } from "@/components/services/signal-cluster-services";
 import "./signal-services.css";
 
 const linkSchema = z.object({
+  agentHostKey: z.string().nullable().optional(), cardMetrics: cardMetricsSchema.optional(), diskUsagePercent: z.number().nullable().optional(),
   id: z.string(), role: z.string(), label: z.string().nullable(), hostKey: z.string(),
   vmKey: z.string().nullable(), parentHostKey: z.string().nullable(), inventoryStatus: z.string(),
   inventoryName: z.string().nullable().optional(), inventoryAvailability: z.string().nullable().optional(),
@@ -40,6 +49,12 @@ const targetSchema = z.object({
   uptime7d: z.object({ available: z.number(), total: z.number() }).nullable().optional(),
   uptime30d: z.object({ available: z.number(), total: z.number() }).nullable().optional(),
   checkedAt: z.string().nullable(), links: z.array(linkSchema),
+  services: z.array(z.object({
+    cpu: z.number().nullable().optional(), memory: z.number().nullable().optional(), disk: z.number().nullable().optional(),
+    id: z.string(), displayName: z.string(), servicePrefix: z.string(), enabled: z.boolean(), dashboardEnabled: z.boolean(),
+    cardMetrics: cardMetricsSchema.optional(), panelEnabled: z.boolean(), flowKpi: z.enum(["database", "redis"]).nullable(), critical: z.boolean(), displayOrder: z.number(), revision: z.number(),
+    kpiLabel: z.string(), tone: z.string(), vmName: z.string().nullable(), hostKey: z.string().nullable(), reason: z.string(),
+  })).optional(),
 });
 type Target = z.infer<typeof targetSchema>;
 type AgentVm = { parentHostKey: string; vmKey: string; name: string; linuxHostKey: string; state: string };
@@ -69,6 +84,7 @@ function ageLabel(seconds: number | null | undefined) {
 }
 
 export function SignalServicesPanel() {
+  const incident = useIncidentAttributes();
   const editor = useCanEdit();
   const mutation = useMutation();
   const [target, setTarget] = useState<Target | null>(null);
@@ -172,13 +188,12 @@ export function SignalServicesPanel() {
   }
 
   return <div id="signal" className="signal-services">
-    <section className="dashboard-panel signal-service-panel" aria-label="Softcom Signal">
+    <section {...incident("signal_target", target?.id)} className="dashboard-panel signal-service-panel" aria-label="Softcom Signal">
       <div className="panel-heading signal-service-heading">
         <div className="signal-service-title">
-          {target
+          <ServiceTitle status={target
             ? <span className={`app-presence tone-${target.enabled ? signalStateTone(target.state) : "unknown"}`}>{target.enabled ? signalStateLabel(target.state) : "Pausado"}</span>
-            : null}
-          <h2>{target?.displayName ?? "Softcom Signal"}</h2>
+            : null}><h2>{target?.displayName ?? "Softcom Signal"}</h2></ServiceTitle>
           <p className="app-monitor-meta">{target?.baseUrl ?? (editor ? "Nenhum alvo cadastrado. Defina SIGNAL_API_BASE_URL ou cadastre pelo formulário." : "Nenhum alvo Softcom Signal cadastrado.")}</p>
           {target && <p className="app-monitor-meta">
             {signalWorkersLabel(target.activeInstances, target.checkedAt)}
@@ -189,6 +204,7 @@ export function SignalServicesPanel() {
         </div>
         {editor && target && <div className="admin-actions app-monitor-actions signal-service-actions">
           <Button type="button" size="icon" aria-label="Editar" title="Editar" onClick={() => setEditing(true)}><Pencil aria-hidden="true" /></Button>
+          <TargetNotificationSettings className="m-0 signal-notification-action" targetRef={`signal_target:${target.id}`} displayName={target.displayName} />
           {target.enabled
             ? <ConfirmationDialog trigger={<Button type="button" size="icon" aria-label="Pausar" title="Pausar"><Pause aria-hidden="true" /></Button>} title="Pausar Signal?" description="O worker deixa de consultar este alvo na próxima rodada." confirmLabel="Pausar" onConfirm={() => setRunning(false)} />
             : <ConfirmationDialog trigger={<Button type="button" size="icon" aria-label="Retomar" title="Retomar"><Play aria-hidden="true" /></Button>} title="Retomar Signal?" description="O worker volta a consultar este alvo." confirmLabel="Retomar" onConfirm={() => setRunning(true)} />}
@@ -258,10 +274,11 @@ export function SignalServicesPanel() {
             </Button>}
           </div>
           <p className="admin-muted">Máquinas do inventário associadas a este Signal (manager, workers etc.).</p>
-          {target.links.length ? <ul className="signal-linked-grid">{target.links.map(link => {
+          {target.links.length ? <ul className="signal-linked-grid availability-group" data-card-size={target.links.some(link => link.cardMetrics?.length === 3) ? "expanded" : "compact"}>{target.links.map(link => {
             const vm = agentVms.find(item => item.parentHostKey === (link.parentHostKey ?? link.hostKey) && item.vmKey === link.vmKey);
             return <li key={link.id} className="signal-linked-card-wrap">
               <LinkedVmCard link={link} fallbackName={vm?.name} />
+              <AgentMonitoringDialog hostKey={link.agentHostKey ?? vm?.linuxHostKey} />
               {editor && <ConfirmationDialog
                 trigger={<Button type="button" size="icon" variant="destructive" className="signal-linked-unlink" aria-label={`Desvincular ${link.label || link.vmKey || link.hostKey}`} title="Desvincular"><Unlink aria-hidden="true" /></Button>}
                 title="Desvincular VM?"
@@ -273,6 +290,8 @@ export function SignalServicesPanel() {
             </li>;
           })}</ul> : <p className="panel-empty">{editor ? "Nenhuma VM vinculada. Use Vincular VM para associar manager ou workers." : "Nenhuma VM vinculada."}</p>}
         </section>
+
+        <SignalClusterServices targetId={target.id} revision={target.revision} services={(target.services ?? []) as ClusterService[]} editor={editor} onSaved={refresh} />
 
         <LinkVmDialog
           open={linkOpen}
@@ -316,14 +335,10 @@ function LinkedVmCard({ link, fallbackName }: { link: LinkItem; fallbackName?: s
   const cpu = link.cpuUsagePercent;
   const ram = link.memoryUsagePercent;
   const footerRight = link.inventoryStatus === "missing" ? "Sem leitura" : link.inventoryStatus === "stale" ? "Desatualizado" : ready ? "Inventário" : "Sem leitura";
-  return <article className="availability-card signal-linked-card" aria-label={`${name}: ${status.label}`}>
-    <span className={`availability-state tone-${status.tone}`}><i className="status-dot" />{status.label}</span>
-    <strong className="availability-name">{name}</strong>
+  return <article className="availability-card signal-linked-card" data-metric-count={link.cardMetrics?.length} aria-label={`${name}: ${status.label}`}>
+    <AvailabilityCardHeader name={name} label={status.label} tone={status.tone} />
     <span className="availability-description">{role}</span>
-    <span className="availability-readings">
-      <span className="availability-reading"><span>CPU<strong>{ready && cpu != null ? `${number(cpu, 1)}%` : "—"}</strong></span><span className="availability-meter" aria-hidden="true"><i style={{ width: ready && cpu != null ? `${Math.max(0, Math.min(100, cpu))}%` : "0%" }} /></span></span>
-      <span className="availability-reading"><span>RAM<strong>{ready && ram != null ? `${number(ram, 1)}%` : "—"}</strong></span><span className="availability-meter memory" aria-hidden="true"><i style={{ width: ready && ram != null ? `${Math.max(0, Math.min(100, ram))}%` : "0%" }} /></span></span>
-    </span>
+    <CardReadings pair={link.cardMetrics ?? ["cpu", "memory"]} values={{ cpu: ready ? cpu ?? null : null, memory: ready ? ram ?? null : null, disk: ready ? link.diskUsagePercent ?? null : null }} />
     <span className="availability-footer"><span>VM</span><strong>{footerRight}</strong></span>
   </article>;
 }

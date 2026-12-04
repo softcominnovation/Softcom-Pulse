@@ -1,12 +1,16 @@
 # Interface do dashboard
 
-`/` é o dashboard autenticado. O shell mantém marca Pulse, relógio de Fortaleza, modo TV, tela cheia e saída da sessão. A navegação contém apenas rotas implementadas. Não há sidebar, seletor de cenários simulados ou dados fictícios no aplicativo.
+O sininho do cabeçalho abre a central de [notificações](notifications.md) em um Sheet Kobra. Histórico e leitura são compartilhados; apresentação pública permanece somente leitura. Avisos de eventos novos são temporários e sobrepostos, sem alterar a grade ou altura dos cards, inclusive em TV/fullscreen. Mute e volume zero silenciam também esses avisos. O bloco legado comentado e `showStatusBanner` permanecem preservados.
+
+Storage acrescenta um contêiner em **Serviços → Storages**, com título e um painel por máquina, minicard com CPU/disco ocupado (%) e rodapé RX/TX da interface configurada na Disponibilidade, além do bloco `storage_summary` configurável por máquina. Serviços, painel grande, modal e prévia reutilizam `StoragePanel`; o minicard usa a mesma regra de disponibilidade. Os cabeçalhos dos painéis seguem nome **•** disponibilidade com `ServiceTitle`, conforme o guia Kobra. Não injeta blocos em telas existentes. Com Storage, layouts usam empacotamento por UUID e fallback explícito de rolagem; sem Storage, o layout anterior permanece. Novos fluxos seguem Kobra e sons centralizados. Uso e limites em [Storage](storage.md) e [Encaixe](overview-fit.md).
+
+`/` é o dashboard autenticado. O shell mantém marca Pulse, relógio de Fortaleza, modo TV, tela cheia e saída da sessão. A navegação contém apenas rotas implementadas, com busca global, controles de tema e som. Não há sidebar no shell atual. O padrão visual e de construção é o [Design system Kobra](design-system.md), com contrato de [Sons da interface](interface-sounds.md). Dados operacionais vêm dos contratos do BFF; a vitrine do login, o inventário local de WhatsApp e o modo de demonstração têm limites próprios descritos no guia de design.
 
 ## Composição e dados
 
 O browser usa o cliente axios autenticado para ler `GET /api/settings/presentation` e `GET /api/dashboard/overview?screenId=<uuid>`. Cada atualização da tela visível usa uma única leitura agregada de telemetria. Não consulta histórico, outros slides nem recursos individualmente. Contratos completos em [BFF](bff.md).
 
-O documento `pulse_settings.dashboardPresentation` fornece ordem, telas habilitadas, blocos, larguras, layouts, `overviewGrid` e defaults. O renderer atende `summary`, `highlighted_resources`, `problems`, `asgard_summary`, `resource_card`, `host_inventory`, `container_inventory`, `uptime_list` e `signal_flow`. Respeita a ordem dos arrays; `standard`, `wide` e `full` ocupam respectivamente 4, 6 e 12 colunas de uma grade de 12 em overview e wall: três blocos padrão ou dois amplos por linha. Breakpoints menores reorganizam a grade até uma coluna sem remover conteúdo. Em overview, `overviewGrid: default` mantém o empilhamento atual; `split` reproduz a grade do protótipo: KPIs em cima e, abaixo, 2×2 com colunas `1.25fr | 1fr` — Disponibilidade | Problemas / ASGARD | Signal. Ao ativar o split, as fileiras de Disponibilidade passam a 2.
+O documento `pulse_settings.dashboardPresentation` fornece ordem, telas habilitadas, blocos, larguras, layouts, `overviewGrid` e defaults. O renderer atende `summary`, `highlighted_resources`, `problems`, `asgard_summary`, `resource_card`, `host_inventory`, `container_inventory`, `uptime_list` e `signal_flow`. Respeita a ordem dos arrays; `standard`, `wide` e `full` ocupam respectivamente 4, 6 e 12 colunas de uma grade de 12 em overview e wall: três blocos padrão ou dois amplos por linha. Breakpoints menores reorganizam a grade até uma coluna sem remover conteúdo. Em overview, `overviewGrid: default` mantém o empilhamento atual; `split` reproduz a grade do protótipo: KPIs em cima e, abaixo, 2×2 com colunas `1.25fr | 1fr` — Disponibilidade | Problemas / ASGARD | Signal. Ao ativar o split, as fileiras de Disponibilidade passam a 2. No bloco Signal, Em fila, Rodando e Pendentes ficam em três colunas enquanto Banco e Redis não estiverem configurados para aparecer; quando estão, entram na mesma fileira, no tamanho dos KPIs, com o estado do container, o nome cadastrado em destaque e Banco ou Redis como tipo.
 
 - Indicadores: até 4 cards do catálogo (`hosts`, `containers_running`, `containers_stopped`, `problems`, `jobs_waiting`), ordenáveis na apresentação. O padrão continua os quatro primeiros. **Jobs aguardando** soma outbox+inbox do primeiro Signal habilitado e mostra a idade do mais antigo; sem alvo, “—”.
 - Recursos destacados (`highlighted_resources`): `visibleRows` 1 (padrão) ou 2 (até 8 cards). Cada bloco escolhe `selection: default` (destaques globais `dashboardEnabled`, com `criticalOnly`/ordenação) ou `selection: custom` (lista `cards` de até 8 refs `kind:uuid` — `resource` · `external_service` · `standalone_vps` · `signal_target`, na ordem salva). O overview resolve o painel **por bloco** (`data.cards`); a grade e as medidas dos minicards não mudam. Preferências de status/health/CPU/etc. dos recursos Zabbix seguem o cadastro. Campos opcionais ausentes mostram o motivo em vez de zero. Signal usa faixa de `state`, sem reutilizar `reason` da sonda.
@@ -45,11 +49,32 @@ O contador informa VMs em execução com evidência atual, total operacional e q
 
 Overview/wall, TV e fullscreen são independentes e combináveis. Uma tela apta permanece estática; a alternância fica desabilitada com explicação. Duas ou três usam ordem e duração salvas, voltam à primeira e repetem. Falha ou ausência de telemetria não pula slide. Sem composição utilizável, apresenta erro de configuração com ação de recarga.
 
-Atalhos: **T** para TV, **F** para fullscreen, **R** para alternar/parar. Campos de edição, seletores, contenteditable, diálogos, teclas modificadoras e repetição automática não acionam esses atalhos. Fullscreen recusado ou indisponível gera aviso; TV, conteúdo e player continuam utilizáveis.
+Atalhos: **T** para TV, **F** para fullscreen, **R** para alternar/parar. **Ctrl+Shift+K** abre a central de notificações; **Ctrl+K** continua a busca e não dispara com Shift ou Alt. Campos de edição, seletores, contenteditable, diálogos, teclas modificadoras e repetição automática não acionam T, F e R. Fullscreen recusado ou indisponível gera aviso; TV, conteúdo e player continuam utilizáveis.
 
 Toque, rolagem ou foco no conteúdo pausam até Continuar. Aba oculta e diálogo aberto suspendem a contagem; ao voltarem, retomam com intervalo completo, salvo pausa de leitura/parada manual. A mudança de slide preserva o shell e fullscreen. Ao sair da rota, requests, temporizador e listeners são encerrados; TV e fullscreen são desfeitos.
 
-Defaults de TV/autoStart valem na abertura. Depois disso, preferências locais não escrevem no PostgreSQL. Nova revisão é aplicada no limite do slide ou na retomada da leitura; aviso informa revisão pendente. Fora da reprodução, uma seleção manual pausada oferece “Aplicar configuração atualizada”. Tela removida/desabilitada é substituída imediatamente pela primeira apta, com aviso. Uma alteração remota nunca reinicia uma reprodução parada localmente.
+Defaults de TV/autoStart valem na abertura. **`/monitor` inicia com Modo TV ligado**, mesmo quando o default compartilhado está desligado ou a configuração ainda não carregou. O botão **Sair do modo TV** e o atalho T continuam disponíveis; polling, chegada tardia da configuração e tentativas de recarga não desfazem a saída manual. Reabrir/recarregar a rota pública inicia em TV novamente. Isso não solicita fullscreen, não altera a configuração no banco e não liga TV nos detalhes públicos; a raiz autenticada continua seguindo `defaultTvMode`.
+
+Depois da abertura, preferências locais não escrevem no PostgreSQL. Nova revisão é aplicada no limite do slide ou na retomada da leitura; aviso informa revisão pendente. Fora da reprodução, uma seleção manual pausada oferece “Aplicar configuração atualizada”. Tela removida/desabilitada é substituída imediatamente pela primeira apta, com aviso. Uma alteração remota nunca reinicia uma reprodução parada localmente.
+
+### Exibição em iframe
+
+O `/monitor` pode ser incorporado em outra origem, inclusive em iframe com origem isolada por `sandbox="allow-scripts"`. O dashboard usa as mesmas telas, dimensões, escala, alternância e Modo TV da navegação direta. As consultas públicas não dependem de cookies; suas permissões e o gate de host estão descritos no [BFF](bff.md). Não é necessário liberar as rotas privadas para incorporar o painel.
+
+```html
+<iframe
+  src="https://pulse.softcomtecnologia.com/monitor"
+  title="Softcom Pulse"
+  sandbox="allow-scripts"
+  style="width: 100%; height: 100vh; border: 0"
+></iframe>
+```
+
+Usar a URL absoluta do ambiente desejado. Scripts precisam estar habilitados pelo iframe e pela página hospedeira. TV ajusta a interface e não solicita fullscreen automaticamente; a permissão de fullscreen do iframe só é necessária se essa ação for utilizada.
+
+Se `localStorage` estiver bloqueado, o inventário WhatsApp conserva seu estado em memória e não interrompe os providers globais nem o carregamento do monitoramento. Tema e áudio mantêm seus fallbacks existentes; preferências locais sem persistência são perdidas ao recarregar. Mute, volume zero e a exigência de interação do navegador para desbloquear áudio continuam valendo.
+
+Os testes de interface cobrem iframe entre origens e armazenamento bloqueado. O teste `public monitor supports isolated iframe origins and blocked storage in production`, em `tests/runtime/production.test.mjs`, verifica também a origem opaca e cookies indisponíveis contra o servidor standalone real. Esses cenários exigem build prévio; o servidor Next de desenvolvimento possui restrições próprias de origem dos assets e ferramentas de navegação que consultam cookies. A validação local não substitui o teste no navegador específico da TV.
 
 ## Entrada por inatividade
 
@@ -63,7 +88,7 @@ A administração oferece **Como autorizar tela cheia automática** no painel Le
 
 ## Escala de leitura do telão
 
-A marca no cabeçalho da raiz ganha destaque quando TV ou fullscreen está ativo: ícone de 37px para 57px, texto e espaçamento proporcionais; até 1200px de largura, ícone de 45px. No dashboard balanceado com largura >1200px e altura 740–900px, usa 43px e reduz o padding vertical do cabeçalho para preservar o espaço do rodapé. O crescimento máximo do ícone é 20px, sem padding adicional. Essa medida não é multiplicada pela escala de leitura nem pelos dois modos combinados. Ao sair de ambos, restaura o tamanho normal. Login, administração e detalhes mantêm a marca anterior. Não há preferência ou gravação nova.
+A marca atual é o componente `Brand`, com símbolo de pulso Tabler e cores neutras do tema. O shell usa 32px no modo normal e passa 42px em apresentação, com texto e espaçamento proporcionais pelos seletores de `dashboard.css`. Até 1200px, o CSS usa 45px; no dashboard balanceado acima de 1200px com altura entre 740 e 900px, usa 43px. A marca não recebe multiplicação cumulativa por TV e fullscreen; ao sair de ambos retorna ao modo normal. Não há preferência ou gravação de marca no banco. As medidas 37/57px do desenho anterior não são referência para novas telas.
 
 `displayScalePercent` define 100%, 110%, 120% ou 125%, com default 110%, editável em `/admin/configuracoes`. A escala é aplicada apenas pelo shell da raiz quando `tvMode || isFullscreen`, sem multiplicação ao combinar os modos. Ao sair dos dois, retorna a 100%. Fullscreen acompanha `document.fullscreenElement`/`fullscreenchange`, inclusive saída pelo navegador; uma solicitação recusada não ativa a escala sozinha. F11/zoom externo do navegador não são tratados como fullscreen da aplicação.
 
@@ -73,11 +98,11 @@ Outras rotas e diálogos não herdam a escala. A prévia administrativa tem esco
 
 ## Qualidade e linguagem visual
 
-Em `/admin/configuracoes`, a grade dos formulários alinha label/controle/ajuda entre colunas, com checkboxes avulsos na altura dos inputs e grupos de opções regulares. Ações de restauração ficam junto do campo e botões de salvamento no rodapé do painel; mobile reorganiza em coluna. “Salvar leitura do telão” grava somente escala e inatividade na apresentação compartilhada no banco, sem enviar rascunhos de telas/reprodução. A revisão confirmada é reutilizada no próximo salvamento; cancelar conserva o último telão salvo. O salvamento integral do rodapé continua disponível. Não há localStorage para essas preferências.
+Em `/admin/configuracoes`, a grade dos formulários alinha label/controle/ajuda entre colunas, com checkboxes avulsos na altura dos inputs e grupos de opções regulares. Ações de restauração ficam junto do campo e botões de salvamento no rodapé do painel; mobile reorganiza em coluna. “Salvar leitura do telão” grava modo TV, alternância válida e opções de leitura (escala, zoom e rolagem inicial do `/monitor`, faixa de status e inatividade) na apresentação compartilhada no banco, sem enviar rascunhos da composição das telas. Uma alternância inválida conserva a última configuração salva. A revisão confirmada é reutilizada no próximo salvamento; cancelar conserva o último telão salvo. O salvamento integral do rodapé continua disponível. Não há localStorage para essas preferências.
 
-Fundo `#0c1116`, superfície `#121a21`, elevado `#18232c`, borda `#29343d`. Texto `#eef3f5`, secundários `#9daeb9`/`#82949f`. Estados usam verde `#64d6b0`, âmbar `#f2c275`, vermelho `#ff8585` e azul `#80bdf2`, sempre acompanhados de texto. Painéis/KPIs têm raio 14px, cards 9px, controles 7px e pílulas 5px. Botões usam a base shadcn/ui ajustada aos tokens Pulse.
+O visual atual usa tokens semânticos Kobra de `app/theme.css`, superfícies/efeitos de `app/kobra.css` e aliases `--pulse-*` de `app/globals.css`, nos temas claro e escuro. Ações, seleção e foco têm base neutra; estados usam success/warning/error/info acompanhados de texto. Usar as variantes de `components/ui`, sem restaurar cores hexadecimais do tema anterior. Gráficos e faixas ainda possuem paletas de domínio próprias, documentadas no [guia de design](design-system.md).
 
-Interface: `-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`. Números/horários: `ui-monospace, SFMono-Regular, Consolas, monospace`, tabulares. Sem fonte externa. Logo usa o asset oficial existente; a marca não é um ícone Lucide. O nome `softcom` foi preservado; somente `pulse` usa a cor institucional `#fba704`, conforme ajuste aprovado.
+Fontes de sistema em `--font-ui` e `--font-numeric`, com números tabulares. Reutilizar `Brand`; o componente atual usa `IconActivityHeartbeat` de Tabler e nome neutro, com contraste conforme o tema. Componentes Kobra fornecem foco, relevo, movimento e atributos usados pelo áudio global. Tema e som são preferências locais; escala/inatividade da apresentação permanecem compartilhadas no PostgreSQL.
 
 Status Docker e health são independentes. Em execução não significa saudável. Ausência de HEALTHCHECK comprovada é “Sem healthcheck”; ausência de evidência é “Desconhecido”, acompanhada do motivo quando informado. Ciclo falho/stale e `validUntil` vencido impedem pílula saudável. Valores antigos podem permanecer legíveis, identificados como desatualizados. O horário de coleta não substitui o da amostra.
 
@@ -91,7 +116,7 @@ Testes de dashboard cobrem 320×568, 360×800, 390×844, 768×1024, 1024×768, 1
 
 Arquivos principais: `components/dashboard/dashboard.tsx`, `blocks.tsx`, `asgard-panel.tsx`, `asgard-details.tsx`, `resource-card.tsx`, `metrics.tsx`, `player-toolbar.tsx`, `display-controls.tsx`, `use-poll.ts` e `dashboard.css`; estado puro em `lib/dashboard/player.ts`, formatação em `lib/dashboard/format.ts`. Testes em `tests/dashboard.test.mjs` e `tests/e2e/dashboard.spec.ts`. Execução e isolamento em [Ambiente](environment.md).
 
-Os editores `/admin/recursos` e `/admin/configuracoes` estão implementados, com opções v2 por bloco, prévia real, até três telas, revisão concorrente e templates. Regras, limites, acessibilidade e migração em [Administração](administration.md). Integrações funcionais WhatsApp/Meta, Signal, n8n, Hub/Shop e simulações continuam após o MVP.
+Os editores `/admin/recursos` e `/admin/configuracoes` estão implementados, com opções v2 por bloco, prévia real, até três telas, revisão concorrente e templates. Regras, limites, acessibilidade e migração em [Administração](administration.md). Signal possui leitura operacional própria; WhatsApp possui a superfície local descrita no [guia de design](design-system.md), sem comprovação de integração Meta/Evolution por sua aparência. Uma nova integração exige contrato de dados próprio.
 
 ## Serviços, containers e alertas
 
@@ -115,6 +140,24 @@ O modal chama apenas o wrapper por pai/VM documentado no [BFF](bff.md). Valida a
 
 Atualização segue refreshAfterMs somente enquanto aberto e visível, sem sobreposição. Fechar/trocar/navegar/desmontar cancela pedidos e timers; respostas antigas não aparecem em outra VM. Falha mantém somente o resultado da mesma identidade, com aviso persistente, retry e toast não repetido por ciclo. Atualização não recria expansões nem redefine foco/scroll.
 
-Diálogos Radix mantêm foco contido, Escape e retorno ao acionador; se a linha deixou de existir, o foco retorna à região estável da tabela. Cabeçalho/fechar permanecem fora do corpo rolável. O detalhe com gráfico pode ter 920px; o inventário de workloads, 1240px, ambos limitados ao espaço disponível por percentuais, inclusive com zoom CSS de 200%. São extensões de largura para dados reais; cores, bordas, tipografia, paddings e hierarquia seguem o diálogo do protótipo. Tabelas possuem rolagem interna e todas as ações continuam acessíveis no celular. A matriz de Serviços/modais foi verificada de 320px a 1920px, incluindo tablet, paisagem, toque e teclado; homologação física adicional permanece separada.
+Diálogos Radix mantêm foco contido, Escape e retorno ao acionador; se a linha deixou de existir, o foco retorna à região estável da tabela. Cabeçalho/fechar permanecem fora do corpo rolável. O detalhe com gráfico pode ter 920px; o inventário de workloads, 1240px, ambos limitados ao espaço disponível por percentuais, inclusive com zoom CSS de 200%. São extensões de largura para dados reais; cores, bordas, tipografia, paddings e hierarquia usam o componente `Dialog` atual e seus estilos Kobra. Tabelas possuem rolagem interna e todas as ações continuam acessíveis no celular. A matriz de Serviços/modais foi verificada de 320px a 1920px, incluindo tablet, paisagem, toque e teclado; homologação física adicional permanece separada.
 
 Implementação em `components/services`, com estados/rótulos em `lib/services/presentation.ts`, wrapper em `lib/server/monitoring/vm-workloads.ts` e testes em `tests/e2e/services.spec.ts` e na integração de configuração. Nenhuma migration, alteração de credenciais ou escrita externa é necessária.
+
+## Alertas e exibição da VM
+
+O editor compartilhado em ASGARD/VMs e Signal configura limites do Agent, volumes monitorados e os dois medidores do minicard. Revisões impedem sobrescrever mudanças de outra tela. O [guia de alertas das VMs](vm-agent-alerts.md) detalha os controles, fontes, política, simulação demo e condições sem leitura.
+
+Em **Serviços → Signal → Serviços do cluster**, **Adicionar serviço** abre um diálogo Kobra, com campos em duas colunas quando há espaço e corpo rolável no celular. Adicionar/Cancelar permanecem no rodapé visível. Fechar preserva o rascunho; erro/conflito também; sucesso fecha, limpa e atualiza a lista. Catálogo, prefixo, métricas, criticidade, revisões e API continuam os mesmos. Os controles dos serviços já cadastrados permanecem nos respectivos cards.
+
+Storage e o alvo Signal possuem botão próprio para **Notificações deste serviço**, separado da configuração do cadastro. Exceções abrem em modal também nos demais editores; a política geral continua em Configurações. Não expandir a longa política dentro de outro formulário nem fazer o card crescer. Rascunhos das notificações ficam fora do portal e o foco retorna ao acionador ao fechar.
+
+O modal de notificações do Storage separa **Alerta de disco** de **Entrega e sons** em abas Kobra, evitando acumular os dois formulários na mesma rolagem. Ativação e limite ficam na primeira aba; nome, apresentação, criticidade, volumes e rede continuam em Editar configuração. Estado fora do portal preserva ambos os rascunhos; cada salvamento usa a revisão e o endpoint já existentes da sua configuração.
+
+## Apresentação compatível do monitor público
+
+A entrada `/monitor` também dispõe de HTML/CSS/scripts clássicos para TVs e iframes restritos. Seleção, funcionalidades atuais, composição nativa, rolagem, notificações e limites estão em [Compatibilidade do monitor](monitor-compatibility.md). O aplicativo React e suas telas administrativas permanecem com os componentes e regras atuais.
+
+Em Configurações → Leitura no telão, **Zoom inicial do /monitor (%)** aceita 50–150%, com padrão 100 e salvamento compartilhado. Somente `/monitor` usa essa proporção e mantém a escala TV em 100%; o campo de tamanho do telão continua atendendo às outras rotas. No clássico, mute e ajustes ficam compactos no header, com volume e teste no modal “Sons da interface”.
+
+Na mesma seção, **Iniciar rolagem automática no /monitor** define o estado inicial compartilhado, ligado por padrão. Marcar inicia os painéis roláveis mesmo em TVs com movimento reduzido; desmarcar inicia pausado. **Salvar leitura do telão** e **Salvar apresentação** gravam a escolha no PostgreSQL com revisão. O botão **Rolagem** permanece temporário: muda somente a sessão, e a recarga volta ao valor salvo. Não afeta rolagem privada, layout, outras animações ou áudio e não exige configuração adicional no APK.

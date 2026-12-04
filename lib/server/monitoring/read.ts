@@ -1,4 +1,6 @@
+import { withAgentCards } from "./agent-presentation.ts";
 import "server-only";
+import { readScopeSettings } from "../zabbix/scope.ts";
 import { z } from "zod";
 import { blockCatalog, effectiveOptions } from "../../config/presentation.ts";
 import type { ResourceConfig } from "../../config/resources.ts";
@@ -18,10 +20,11 @@ import { queryHistory } from "../zabbix/history.ts";
 import { isVmTemplate, operationalHost, operationalProblems } from "./virtual-machines.ts";
 import { readDisplayNames } from "./display-names.ts";
 import { visibleMetric } from "../../services/presentation.ts";
-import { hostMetricsPreference, mergeCardCpuRam, resolveCardCpuRam } from "../../monitoring/card-metrics.ts";
+import { hostMetricsPreference, resolveAvailabilityCardMetrics } from "../../monitoring/card-metrics.ts";
 import { listProbeCardsByIds, readProbeOverview } from "../probe/overview.ts";
 import { listHighlightedStandaloneVps, listStandaloneVpsByIds } from "../vps/repository.ts";
-import { listHighlightedSignalTargets, listSignalFlowTarget, listSignalTargetsByIds } from "../signal/repository.ts";
+import { listHighlightedSignalTargets, listSignalFlowTarget, listSignalServiceCards, listSignalTargetsByIds } from "../signal/repository.ts";
+import { readStorages } from "./storages.ts";
 
 export function linkedMachineName(hostKey: string, hosts: Host[]) {
   const vm = hosts.flatMap(host => host.vms).find(item => item.linuxHostKey === hostKey);
@@ -36,25 +39,23 @@ export function configuredResource(config: ResourceConfig, inventory: { hosts: H
 export function cardResource(resource: ConfiguredResource, hosts: Host[] = []): ConfiguredResource {
   const p = resource.config.presentation;
   const visibleMetrics = (metrics: Metrics): Metrics => Object.fromEntries(Object.entries(metrics).filter(([key]) => {
-    if (key.startsWith("cpu")) return p.showCpu;
-    if (key.startsWith("memory")) return p.showMemory;
-    if (key.startsWith("disk")) return p.showDisk;
+    if (key.startsWith("cpu")) return p.showCpu || p.cardMetrics?.includes("cpu");
+    if (key.startsWith("memory")) return p.showMemory || p.cardMetrics?.includes("memory");
+    if (key.startsWith("disk")) return p.showDisk || p.cardMetrics?.includes("disk");
     if (key.startsWith("network")) return p.showNetwork;
     if (key === "uptimeSeconds") return p.showUptime;
     return false;
   }));
   const target = resource.resource;
-  const preferred = target && !("reference" in target)
-    ? resolveCardCpuRam(target, hosts, hostMetricsPreference(p)).metrics
-    : {};
-  const metrics = visibleMetrics(mergeCardCpuRam(resource.metrics, preferred));
-  if (!target) return { ...resource, metrics };
-  if ("reference" in target) return { ...resource, metrics, resource: {
+  const prepared = resolveAvailabilityCardMetrics(resource, hosts);
+  const metrics = visibleMetrics(prepared.metrics), cardDiskLabel = prepared.cardDiskLabel;
+  if (!target) return { ...resource, metrics, cardDiskLabel };
+  if ("reference" in target) return { ...resource, metrics, cardDiskLabel, resource: {
     ...target, metrics, status: p.showStatus ? target.status : "unknown", health: "showHealth" in p && p.showHealth ? target.health : "unknown",
   } };
-  return { ...resource, metrics, resource: { ...target, metrics, availability: p.showStatus ? target.availability : "unknown",
+  return { ...resource, metrics, cardDiskLabel, resource: { ...target, metrics, availability: p.showStatus ? target.availability : "unknown",
     storages: p.showDisk ? target.storages.map(item => ({ ...item, metrics: visibleMetrics(item.metrics) })) : [],
-    filesystems: p.showDisk ? target.filesystems.map(item => ({ ...item, metrics: visibleMetrics(item.metrics) })) : [],
+    filesystems: p.showDisk || p.cardMetrics?.includes("disk") ? target.filesystems.map(item => ({ ...item, metrics: visibleMetrics(item.metrics) })) : [],
     interfaces: p.showNetwork ? target.interfaces.map(item => ({ ...item, metrics: visibleMetrics(item.metrics) })) : [],
     vms: [],
   } };
@@ -68,7 +69,7 @@ export async function readHosts() {
   const overview = snapshotData(batch, snapshotKeys.overview, overviewSnapshotSchema.nullable(), null);
   const effectiveKey = overview?.asgardSummary.host?.hostKey;
   const names = await readDisplayNames(result.data);
-  return { ...result, data: result.data.map(names.host), presentationStatus: names.status, asgardHostKey: result.data.find(host => host.role === "hypervisor" && host.hostKey === effectiveKey)?.hostKey ?? null };
+  return { ...result, data: (await withAgentCards(result.data)).map(names.host), presentationStatus: names.status, asgardHostKey: result.data.find(host => host.role === "hypervisor" && host.hostKey === effectiveKey)?.hostKey ?? null };
 }
 export async function readHost(hostKey: string) {
   const key = snapshotKeys.host(hostKey);
@@ -78,7 +79,8 @@ export async function readHost(hostKey: string) {
   const host = detailed ?? hosts.find(item => item.hostKey === hostKey);
   if (!host) throw new BffError(404, "host_not_found");
   const names = await readDisplayNames(hosts);
-  return { ...readResult(names.host(freshness(operationalHost(host), readResult(null, batch, [key, snapshotKeys.hosts]).stale)), batch, [key, snapshotKeys.hosts]), presentationStatus: names.status };
+  const enriched = (await withAgentCards(hosts)).find(item => item.hostKey === hostKey) ?? host;
+  return { ...readResult(names.host(freshness(operationalHost({ ...host, agentCard: enriched.agentCard }), readResult(null, batch, [key, snapshotKeys.hosts]).stale)), batch, [key, snapshotKeys.hosts]), presentationStatus: names.status };
 }
 export async function readContainers(hostKey?: string) {
   const { hosts, containers, batch, keys } = await readInventory(hostKey ? [hostKey] : "all");
@@ -108,6 +110,7 @@ export async function readOverview(screenId?: string) {
   const visibleBlocks = screen.blocks.filter(block => block.enabled);
   const includeHighlights = visibleBlocks.some(block => block.type === "highlighted_resources");
   const customRefs = collectCustomAvailabilityRefs(visibleBlocks);
+  const needsStorage = visibleBlocks.some(block => block.type === "storage_summary" || (block.type === "highlighted_resources" && effectiveOptions({ ...block, type: "highlighted_resources" }).selection === "default")) || customRefs.some(ref => ref.kind === "storage");
   const customResourceIds = new Set(customRefs.filter(ref => ref.kind === "resource").map(ref => ref.id));
   const customProbeIds = customRefs.filter(ref => ref.kind === "external_service").map(ref => ref.id);
   const customVpsIds = customRefs.filter(ref => ref.kind === "standalone_vps").map(ref => ref.id);
@@ -120,7 +123,10 @@ export async function readOverview(screenId?: string) {
     return config.dashboardEnabled && (includeHighlights || references.has(config.id));
   });
   const containerHosts = [...new Set(configs.filter(config => config.resourceType === "docker_container").map(config => config.zabbixHostKey))];
-  const current = await readInventory(visibleBlocks.some(block => block.type === "container_inventory" || block.type === "problems") ? "all" : containerHosts, [snapshotKeys.overview, snapshotKeys.problems]);
+  const current = await readInventory(visibleBlocks.some(block => block.type === "container_inventory" || block.type === "problems") ? "all" : containerHosts, [snapshotKeys.overview, snapshotKeys.problems, ...(needsStorage ? [snapshotKeys.storages] : [])]);
+  const storage = needsStorage ? await readStorages({ batch: current.batch }).catch(() => null) : null;
+  const storageItems = storage ? [...storage.data.items, ...storage.data.orphans] : [];
+  const storages = new Map(storageItems.flatMap(item => item.configId ? [[item.configId, item] as const] : []));
   const base = freshness(snapshotData(current.batch, snapshotKeys.overview, overviewSnapshotSchema, {
     summary: emptySummary(), asgardSummary: { host: null, vms: [] },
   }), readResult(null, current.batch, current.keys).stale);
@@ -133,11 +139,18 @@ export async function readOverview(screenId?: string) {
     .map(config => [config.zabbixHostKey, hostMetricsPreference(config.presentation)]));
   const problems = operationalProblems(snapshotData(current.batch, snapshotKeys.problems, z.array(problemSchema), []), current.hosts).map(names.problem);
   base.asgardSummary = { host: base.asgardSummary.host ? names.host(operationalHost(base.asgardSummary.host)) : null, vms: base.asgardSummary.vms.filter(vm => !isVmTemplate(vm)).map(names.vm) };
+  if (visibleBlocks.some(block => block.type === "asgard_summary")) {
+    const hostKey = base.asgardSummary.host?.hostKey ?? (await readScopeSettings().catch(() => null))?.asgardHostKey;
+    const matches = allConfigs.filter(config => config.enabled && config.resourceType === "host" && config.zabbixHostKey === hostKey);
+    if (matches.length === 1) base.asgardSummary.resourceConfigId = matches[0].id;
+  }
   if (base.summary.vms !== null) base.summary.vms = current.batch.snapshots.get(snapshotKeys.hosts) ? current.hosts.reduce((n, host) => n + operationalHost(host).vms.length, 0) : null;
   if (base.summary.problems !== null) base.summary.problems = current.batch.snapshots.get(snapshotKeys.problems) ? problems.length : null;
   const probe = await readProbeOverview(visibleBlocks.some(block => block.type === "uptime_list")).catch(() => ({ externalServices: [], uptimeBoard: [] }));
   const standaloneVps = await listHighlightedStandaloneVps().catch(() => []);
   const signalCards = await listHighlightedSignalTargets().catch(() => []);
+  const signalServices = await listSignalServiceCards().catch(() => []);
+  const signalServicePool = new Map(signalServices.map(item => [item.id, item]));
   const [customProbes, customVps, customSignal] = await Promise.all([
     listProbeCardsByIds(customProbeIds).catch(() => []),
     listStandaloneVpsByIds(customVpsIds).catch(() => []),
@@ -174,8 +187,8 @@ export async function readOverview(screenId?: string) {
       const options = effectiveOptions({ ...block, type: "highlighted_resources" });
       const panel: AvailabilityPanelData = {
         cards: options.selection === "custom"
-          ? buildCustomAvailabilityCards(options.cards, { resources: resourcePool, probes: probePool, vps: vpsPool, signalCards: signalPool })
-          : buildDefaultAvailabilityCards(highlightedResources, probe.externalServices, standaloneVps, signalCards, options),
+          ? buildCustomAvailabilityCards(options.cards, { resources: resourcePool, probes: probePool, vps: vpsPool, signalCards: signalPool, storages, signalServices: signalServicePool })
+          : buildDefaultAvailabilityCards(highlightedResources, probe.externalServices, standaloneVps, signalCards, options, storageItems, signalServices),
       };
       data = panel;
       keys = configs.flatMap(resourceKeys);
@@ -188,6 +201,10 @@ export async function readOverview(screenId?: string) {
     if (probeBlock) data = probe.uptimeBoard;
     const signalBlock = block.type === "signal_flow";
     if (signalBlock) data = { target: signalFlow };
+    if (block.type === "storage_summary") {
+      const target = storages.get(effectiveOptions({ ...block, type: "storage_summary" }).storageConfigId) ?? null;
+      return { blockId: block.id, type: block.type, options: effectiveOptions(block), data: { target }, availability: target ? "ready" : "no_data", stale: target?.stale ?? true, lastUpdated: storage?.lastUpdated ?? null };
+    }
     const result = readResult(data, current.batch, keys);
     const checkedAt = probe.uptimeBoard.reduce<string | null>((latest, item) => item.checkedAt && (!latest || item.checkedAt > latest) ? item.checkedAt : latest, null);
     const signalCheckedAt = signalFlow?.checkedAt ?? null;

@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { defaultIndicators, effectiveOptions, indicatorKeys, type IndicatorKey, type PresentationBlock } from "@/lib/config/presentation";
+import { defaultIndicators, effectiveOptions, indicatorKeys, kpiFontScaleOptions, type IndicatorKey, type PresentationBlock } from "@/lib/config/presentation";
 import {
   availabilityCardKinds, formatAvailabilityCardRef, parseAvailabilityCardRef,
   type AvailabilityCardKind,
@@ -22,6 +22,8 @@ const availabilityKindMeta: Record<AvailabilityCardKind, { title: string; hint: 
   external_service: { title: "Aplicações", hint: "Sondas HTTP de disponibilidade", short: "Aplicação" },
   standalone_vps: { title: "VPS avulsas", hint: "VPS com monitoramento próprio", short: "VPS" },
   signal_target: { title: "Softcom Signal", hint: "Alvos Signal na grade", short: "Signal" },
+  storage: { title: "Storages", hint: "VMs classificadas no Zabbix e configuradas em Serviços", short: "Storage" },
+  signal_service: { title: "Serviços do cluster Signal", hint: "Postgres, Redis e outros containers do alvo, por prefixo", short: "Cluster" },
 };
 
 export type AvailabilityCatalogItem = { kind: AvailabilityCardKind; id: string; label: string; detail?: string };
@@ -69,18 +71,24 @@ function IndicatorEditor({ selected, onChange }: { selected: IndicatorKey[]; onC
   </div>;
 }
 
-export function BlockOptionsEditor({ block, hosts, onChange, availabilityCatalog = [] }: {
+export function BlockOptionsEditor({ block, hosts, onChange, availabilityCatalog = [], availabilityDivided = false, hasKpis = false }: {
   block: PresentationBlock; hosts: { hostKey: string; name: string }[];
   onChange: (options: NonNullable<PresentationBlock["options"]>) => void;
   availabilityCatalog?: AvailabilityCatalogItem[];
+  availabilityDivided?: boolean;
+  hasKpis?: boolean;
 }) {
-  const options = { ...effectiveOptions({ type: block.type }), ...block.options } as NonNullable<PresentationBlock["options"]>;
+  const options = { ...(block.type === "storage_summary" ? { visibleRows: 3 } : effectiveOptions({ type: block.type })), ...block.options } as NonNullable<PresentationBlock["options"]>;
   const set = (key: string, value: string | number | boolean | string[] | number[]) => onChange({ ...options, [key]: value });
   const checkList = (key: string, values: (string | number)[], names?: string[]) => <div className="admin-checks">{values.map((value, index) => <Check key={value} label={names?.[index] ?? labels[value] ?? String(value)}><input type="checkbox" checked={(options[key] as (string | number)[]).includes(value)} onChange={event => { const selected = options[key] as (string | number)[]; set(key, (event.target.checked ? [...selected, value] : selected.filter(item => item !== value)) as string[] | number[]); }} /></Check>)}</div>;
   if (block.type === "summary") {
-    return <IndicatorEditor selected={(options.indicators as IndicatorKey[]) ?? [...defaultIndicators]} onChange={next => set("indicators", next)} />;
+    return <><Field label="Tamanho dos textos dos KPIs" hint="Aumenta somente números, títulos e legendas deste bloco. Salve em Salvar apresentação." action={<Button type="button" onClick={() => set("fontScalePercent", 100)}>Restaurar textos dos KPIs</Button>}><select value={Number(options.fontScalePercent ?? 100)} onChange={event => set("fontScalePercent", Number(event.target.value))}>{kpiFontScaleOptions.map(value => <option key={value} value={value}>{value}%{value === 100 ? " · padrão" : ""}</option>)}</select></Field><IndicatorEditor selected={(options.indicators as IndicatorKey[]) ?? [...defaultIndicators]} onChange={next => set("indicators", next)} /></>;
   }
   if (block.type === "resource_card") return <p className="admin-muted">Métricas e estados seguem as preferências salvas do recurso.</p>;
+  if (block.type === "storage_summary") {
+    const storages = availabilityCatalog.filter(item => item.kind === "storage");
+    return <div className="admin-options"><div className="admin-fields"><Field label="Storage do painel" hint="Configure nome e capacidade em Serviços → Storages."><select value={String(options.storageConfigId ?? "")} onChange={event => set("storageConfigId", event.target.value)}>{!storages.some(item => item.id === options.storageConfigId) && <option value={String(options.storageConfigId ?? "")}>Referência indisponível · selecione um Storage</option>}{storages.map(item => <option key={item.id} value={item.id}>{item.label} · {item.detail}</option>)}</select></Field><Field label="Linhas de volumes" hint="Todos os volumes permanecem acessíveis por rolagem."><select value={Number(options.visibleRows)} onChange={event => set("visibleRows", Number(event.target.value))}>{Array.from({ length: 10 }, (_, i) => i + 1).map(value => <option key={value}>{value}</option>)}</select></Field></div></div>;
+  }
   if (block.type === "uptime_list") return <div className="admin-options"><div className="admin-fields"><Field label="Ordenar por"><select value={String(options.sortBy)} onChange={event => set("sortBy", event.target.value)}>{(["name", "uptime", "state"] as const).map(key => <option key={key} value={key}>{labels[key]}</option>)}</select></Field><Field label="Direção"><select value={String(options.sortDirection)} onChange={event => set("sortDirection", event.target.value)}><option value="asc">Crescente</option><option value="desc">Decrescente</option></select></Field><Field label="Linhas visíveis" hint="As demais aplicações continuam acessíveis por rolagem."><select value={Number(options.visibleRows)} onChange={event => set("visibleRows", Number(event.target.value))}>{Array.from({ length: 8 }, (_, i) => i + 3).map(value => <option key={value}>{value}</option>)}</select></Field></div>{options.sortBy === "uptime" && <p className="admin-muted">A disponibilidade de 24 h conta somente consultas disponíveis ou lentas. Sem amostras fica no fim.</p>}{options.sortBy === "state" && <p className="admin-muted">Crescente: disponível, lento, falha na consulta e indisponível. Sem dados fica no fim.</p>}</div>;
   if (block.type === "signal_flow") return <div className="admin-options"><div className="admin-fields"><Field label="Linhas do pipeline" hint="Filas outbox/inbox e dead letter do ready atual. Jobs em fila/rodando/pendentes vêm do knowledge index."><select value={Number(options.visibleRows)} onChange={event => set("visibleRows", Number(event.target.value))}>{Array.from({ length: 8 }, (_, i) => i + 3).map(value => <option key={value}>{value}</option>)}</select></Field></div><p className="admin-muted">Sem inventar volume de jobs / 30 min — o bloco usa só métricas do ready.</p></div>;
   if (block.type === "highlighted_resources") {
@@ -100,6 +108,11 @@ export function BlockOptionsEditor({ block, hosts, onChange, availabilityCatalog
     };
     return <div className="admin-options">
       <div className="admin-fields">
+        <Field label="Tamanho dos minicards" hint="Padrão usa cards de 120px. Ampliado usa 140px e textos maiores somente neste bloco. A escolha é respeitada também com três métricas; o zoom da rota é aplicado sobre esse tamanho.">
+          <select value={String(options.cardSize ?? "compact")} onChange={event => onChange({ ...options, cardSize: event.target.value, ...(event.target.value === "compact" && options.rowMode === undefined ? { visibleRows: Math.min(2, Number(options.visibleRows)) } : {}) })}>
+            <option value="compact">Padrão</option><option value="expanded">Ampliado</option>
+          </select>
+        </Field>
         <Field label="Conteúdo do bloco" hint="Padrão usa os destaques globais (dashboardEnabled). Personalizado fixa a lista só deste bloco.">
           <select value={selection} onChange={event => {
             const next = event.target.value as "default" | "custom";
@@ -109,12 +122,15 @@ export function BlockOptionsEditor({ block, hosts, onChange, availabilityCatalog
             <option value="custom">Personalizado</option>
           </select>
         </Field>
-        <Field label="Fileiras visíveis" hint="1 = uma fileira (padrão). 2 = até 8 cards. Na grade em duas colunas, use 2 fileiras para preencher a altura da coluna esquerda.">
-          <select value={Number(options.visibleRows)} onChange={event => set("visibleRows", Number(event.target.value))}>
-            <option value={1}>1 fileira · até 4 cards</option>
-            <option value={2}>2 fileiras · até 8 cards</option>
+        <Field label="Fileiras visíveis" hint="Escolha quantas fileiras completas mostrar, mesmo com KPIs. As demais ficam acessíveis por rolagem; com menos cards, a altura acompanha o conteúdo.">
+          <select value={options.rowMode === "manual" ? String(options.visibleRows) : "auto"} onChange={event => onChange({ ...options, rowMode: event.target.value === "auto" ? "auto" : "manual", ...(event.target.value === "auto" ? {} : { visibleRows: Number(event.target.value) }) })}>
+            <option value="auto">Automático</option>
+            <option value="1">1 fileira completa</option>
+            <option value="2">2 fileiras completas</option>
+            <option value="3">3 fileiras completas</option>
           </select>
         </Field>
+        {options.rowMode !== "manual" && <p className="admin-muted">{options.cardSize === "compact" && options.rowMode === undefined ? "Automático mantém o comportamento atual deste bloco. Escolha de 1 a 3 para fixar a quantidade." : `Automático: ${availabilityDivided ? hasKpis ? "2 completas no bloco dividido com KPIs; rolagem a partir da terceira." : "3 completas no bloco dividido sem KPIs; rolagem a partir da quarta." : "2 completas na faixa inteira; rolagem a partir da terceira."}`} Com menos cards, a altura acompanha o conteúdo.</p>}
       </div>
       {selection === "default" ? <>
         <div className="admin-fields">

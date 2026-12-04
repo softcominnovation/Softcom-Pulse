@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { monitorMinicardVariables } from "@/lib/dashboard/monitor-readability";
+
+import { useCallback, useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { isAutomaticScroll } from "@/lib/client/automatic-scroll-events";
 import { useStore } from "zustand";
 import { Activity, RefreshCw, TriangleAlert } from "lucide-react";
 import { isAxiosError } from "axios";
 import { presentationDocumentSchema, type PresentationDocument } from "@/lib/config/presentation";
 import type { Overview, ReadResult } from "@/lib/monitoring/contracts";
 import { createPlayerStore, playableScreens } from "@/lib/dashboard/player";
-import { displayBlockWidth } from "@/lib/dashboard/layout";
+import { dashboardGridRows, displayBlockWidth, isAvailabilityDivided, overviewSplitTracks, usesRowComposition } from "@/lib/dashboard/layout";
 import { timestamp } from "@/lib/dashboard/format";
 import { api } from "@/lib/client/api";
 import { useUiStore } from "@/store/ui.store";
@@ -20,6 +23,8 @@ import { createPollCache } from "@/lib/dashboard/poll-view";
 import { usePoll } from "./use-poll";
 import { useIdlePresentation } from "./use-idle-presentation";
 import { EvidenceTimeContext } from "./metrics";
+import { StorageComposition } from "./storage-composition";
+import { SlotComposition } from "./slot-composition";
 
 const configurationDelay = () => 60000;
 const overviewDelay = (result: ReadResult<Overview>) => result.refreshAfterMs;
@@ -30,20 +35,26 @@ function hasOldEvidence(value: unknown, now: number): boolean {
   if ("validUntil" in value && typeof value.validUntil === "string" && Date.parse(value.validUntil) < now) return true;
   return Object.values(value).some(child => typeof child === "object" && hasOldEvidence(child, now));
 }
-export function Dashboard() {
+export function Dashboard({ initialTvMode, onPresentation, extraControls, publicMonitor = false }: { initialTvMode?: boolean; onPresentation?: (document: PresentationDocument) => void; extraControls?: ReactNode; publicMonitor?: boolean } = {}) {
   const [store] = useState(createPlayerStore), player = useStore(store);
   const [now, setNow] = useState(0);
+  useEffect(() => {
+    if (initialTvMode !== undefined) useUiStore.getState().setTvMode(initialTvMode);
+  }, [initialTvMode]);
   const loadConfiguration = useCallback(async (signal: AbortSignal) => {
     const response = await api.get("/settings/presentation", { signal });
     const document = presentationDocumentSchema.parse(response.data.data);
     if (signal.aborted) return document;
-    if (!store.getState().document) useUiStore.getState().setTvMode(document.defaultTvMode);
+    if (!store.getState().document && initialTvMode === undefined) useUiStore.getState().setTvMode(document.defaultTvMode);
     store.getState().configure(document);
     return document;
-  }, [store]);
+  }, [store, initialTvMode]);
   useEffect(() => {
     if (player.document) useUiStore.getState().setDisplayScalePercent(player.document.displayScalePercent);
   }, [player.document]);
+  useEffect(() => {
+    if (player.document) onPresentation?.(player.document);
+  }, [player.document, onPresentation]);
   const configuration = usePoll<PresentationDocument>("presentation", loadConfiguration, configurationDelay, "Não foi possível atualizar as configurações do dashboard.");
   const refreshConfiguration = configuration.refresh;
   const screen = playableScreens(player.document).find(item => item.id === player.screenId);
@@ -64,6 +75,7 @@ export function Dashboard() {
     const visibility = () => store.getState().block("hidden", document.hidden);
     const dialog = () => store.getState().block("dialog", !!document.querySelector('[role="dialog"][data-state="open"], dialog[open]'));
     const reading = (event: Event) => {
+      if (isAutomaticScroll(event)) return;
       if (event.target instanceof Element && event.target.closest("[data-dashboard-content]")) store.getState().pause();
       else if (event.type === "scroll" && (event.target === document || event.target === document.documentElement)) store.getState().pause();
     };
@@ -92,7 +104,7 @@ export function Dashboard() {
   const title = overview.failed ? "Falha na atualização" : result?.stale ? "Dados desatualizados" : !result ? "Carregando monitoramento" : !hasData ? "Aguardando dados do monitoramento" : partial ? "Há evidências desatualizadas" : (problems ?? 0) > 0 ? "A operação requer atenção" : "Monitoramento atualizado";
   const layout = player.layoutOverride ?? screen?.layout ?? "overview";
   return <div className={`dashboard ${layout} ${layout === "overview" ? "balanced" : ""}`}>
-    <PlayerToolbar store={store} />
+    <PlayerToolbar store={store} extraControls={extraControls} />
     {configuration.failed && <div className="dashboard-banner banner-warn" role="alert"><TriangleAlert aria-hidden="true" /><div><strong>Não foi possível carregar a configuração</strong><p>{player.document ? "A última configuração válida foi mantida." : "Tente novamente para carregar as telas salvas."}</p></div><Button onClick={configuration.refresh}>Tentar novamente</Button></div>}
     {!player.document && !configuration.failed && <DashboardSkeleton label="Carregando as telas configuradas…" />}
     {player.document && !screen && <div className="dashboard-banner banner-warn" role="alert"><TriangleAlert aria-hidden="true" /><div><strong>Nenhuma composição utilizável</strong><p>A configuração precisa de uma tela habilitada com blocos disponíveis.</p></div><Button onClick={configuration.refresh}>Recarregar configuração</Button></div>}
@@ -107,28 +119,36 @@ export function Dashboard() {
         const enabled = screen.blocks.filter(block => block.enabled);
         const split = layout === "overview" && screen.overviewGrid === "split";
         const wall = layout === "wall";
+        const custom = layout === "overview" && screen.overviewGrid === "split_custom" && screen.overviewSlots;
+        const rowComposition = !custom && usesRowComposition(enabled, split);
+        const tracks = overviewSplitTracks(enabled);
         const renderBlock = (block: typeof enabled[number]) => {
           const payload = result?.data.blocks.find(item => item.blockId === block.id && item.type === block.type);
           const width = displayBlockWidth(block, enabled, { split, wall });
-          return <div className={`dashboard-block width-${width} block-${block.type}`} key={block.id}>
-            {payload ? <DashboardBlock block={payload} failed={stale} probes={result?.data.externalServices ?? []} vps={result?.data.standaloneVps ?? []} signalCards={result?.data.signalCards ?? []} hostMetricsSources={result?.data.hostMetricsSources} /> : result ? <section className="dashboard-panel"><p className="panel-empty">Bloco sem dados na resposta atual.</p></section> : null}
+          // Keep layout and content options on the same active-screen configuration.
+          // The overview supplies evidence; omitted/older payload options must not reset a block.
+          return <div className={`dashboard-block width-${width} block-${block.type}`} data-block-id={block.id} key={block.id} data-monitor-font-scale={publicMonitor ? block.monitorFontScalePercent ?? 100 : undefined} style={publicMonitor ? { ...monitorMinicardVariables(block.monitorFontScalePercent ?? 100), "--monitor-font-scale": (block.monitorFontScalePercent ?? 100) / 100 } as CSSProperties : undefined}>
+            {payload ? <DashboardBlock block={{ ...payload, options: block.options }} hasKpis={enabled.some(item => item.type === "summary")} availabilityDivided={isAvailabilityDivided(block, enabled, split, wall, custom || undefined)} failed={stale} probes={result?.data.externalServices ?? []} vps={result?.data.standaloneVps ?? []} signalCards={result?.data.signalCards ?? []} hostMetricsSources={result?.data.hostMetricsSources} /> : result ? <section className="dashboard-panel"><p className="panel-empty">Bloco sem dados na resposta atual.</p></section> : null}
           </div>;
         };
-        return <div data-dashboard-content className={`dashboard-blocks${split ? " overview-split" : ""}`} aria-busy={overview.loading}>
+        return <div data-dashboard-content data-fit-rows={!rowComposition && !custom || undefined} style={!rowComposition && !custom ? { "--dashboard-grid-rows": dashboardGridRows(enabled, split, wall) } as CSSProperties : undefined} className={`dashboard-blocks${split ? " overview-split" : ""}${rowComposition ? " has-storage" : ""}${custom ? " has-custom-slots" : ""}`} aria-busy={overview.loading}>
           {!result && !overview.failed && <DashboardSkeleton label="Carregando os indicadores da tela…" />}
-          {result && !split && enabled.map(renderBlock)}
-          {result && split && (() => {
+          {result && rowComposition && <StorageComposition monitor={publicMonitor} blocks={enabled} split={split} wall={wall} render={renderBlock} />}
+          {result && custom && <SlotComposition monitor={publicMonitor} blocks={enabled} slots={custom} render={renderBlock} />}
+          {result && !custom && !rowComposition && !split && enabled.map(renderBlock)}
+          {result && !rowComposition && split && (() => {
             const gridTypes = new Set(["highlighted_resources", "problems", "asgard_summary", "signal_flow"]);
             const byType = (type: string) => enabled.filter(block => block.type === type);
             const hasProblems = byType("problems").length > 0;
+            const hasGrid = enabled.some(block => gridTypes.has(block.type));
             return <>
               {byType("summary").map(renderBlock)}
-              <div className={`overview-split-grid${hasProblems ? "" : " no-problems"}`}>
+              {hasGrid && <div className={`overview-split-grid${hasProblems ? "" : " no-problems"}`} style={{ "--overview-split-areas": tracks.areas, "--overview-split-rows": tracks.rows } as CSSProperties}>
                 {byType("highlighted_resources").map(renderBlock)}
                 {byType("problems").map(renderBlock)}
                 {byType("asgard_summary").map(renderBlock)}
                 {byType("signal_flow").map(renderBlock)}
-              </div>
+              </div>}
               {enabled.filter(block => !gridTypes.has(block.type) && block.type !== "summary").map(renderBlock)}
             </>;
           })()}

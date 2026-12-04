@@ -6,6 +6,8 @@ Storage acrescenta um contêiner em **Serviços → Storages**, com título e um
 
 `/` é o dashboard autenticado. O shell mantém marca Pulse, relógio de Fortaleza, modo TV, tela cheia e saída da sessão. A navegação contém apenas rotas implementadas, com busca global, controles de tema e som. Não há sidebar no shell atual. O padrão visual e de construção é o [Design system Kobra](design-system.md), com contrato de [Sons da interface](interface-sounds.md). Dados operacionais vêm dos contratos do BFF; a vitrine do login, o inventário local de WhatsApp e o modo de demonstração têm limites próprios descritos no guia de design.
 
+O [painel para tablet](painel.md) fica em `/painel` e usa a mesma sessão corporativa.
+
 ## Composição e dados
 
 O browser usa o cliente axios autenticado para ler `GET /api/settings/presentation` e `GET /api/dashboard/overview?screenId=<uuid>`. Cada atualização da tela visível usa uma única leitura agregada de telemetria. Não consulta histórico, outros slides nem recursos individualmente. Contratos completos em [BFF](bff.md).

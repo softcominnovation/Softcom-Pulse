@@ -199,9 +199,9 @@ export function presentationPut(request: Request) {
 }
 export function overviewGet(request: Request) {
   return protectedResponse(request, async () => {
-    const screenId = queryParams(request, z.strictObject({ screenId: uuidSchema.optional() })).screenId;
-    if (isDemoMode()) return buildDemoOverview(screenId);
-    return readOverview(screenId);
+    const { screenId, view } = queryParams(request, z.strictObject({ screenId: uuidSchema.optional(), view: z.literal("painel").optional() }));
+    if (isDemoMode()) return buildDemoOverview(screenId, view);
+    return readOverview(screenId, view);
   });
 }
 export function hostsGet(request: Request) {

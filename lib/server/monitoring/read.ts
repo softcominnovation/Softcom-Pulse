@@ -25,6 +25,7 @@ import { listProbeCardsByIds, readProbeOverview } from "../probe/overview.ts";
 import { listHighlightedStandaloneVps, listStandaloneVpsByIds } from "../vps/repository.ts";
 import { listHighlightedSignalTargets, listSignalFlowTarget, listSignalServiceCards, listSignalTargetsByIds } from "../signal/repository.ts";
 import { readStorages } from "./storages.ts";
+import { overviewBlocks } from "./overview-blocks.ts";
 
 export function linkedMachineName(hostKey: string, hosts: Host[]) {
   const vm = hosts.flatMap(host => host.vms).find(item => item.linuxHostKey === hostKey);
@@ -103,11 +104,11 @@ export async function readServices(id?: string) {
   const resources = configs.map(config => configuredResource(config, { ...current, hosts: current.hosts.map(operationalHost).map(names.host), containers: current.containers.map(names.container) }));
   return { ...readResult(id ? resources[0] : resources, current.batch, configs.flatMap(resourceKeys)), presentationStatus: names.status };
 }
-export async function readOverview(screenId?: string) {
+export async function readOverview(screenId?: string, view?: "painel") {
   const presentation = await getPresentation();
   const screen = presentation.data.screens.find(item => item.enabled && (!screenId || item.id === screenId));
   if (!screen) throw new BffError(404, "screen_not_found");
-  const visibleBlocks = screen.blocks.filter(block => block.enabled);
+  const visibleBlocks = overviewBlocks(screen.blocks, view);
   const includeHighlights = visibleBlocks.some(block => block.type === "highlighted_resources");
   const customRefs = collectCustomAvailabilityRefs(visibleBlocks);
   const needsStorage = visibleBlocks.some(block => block.type === "storage_summary" || (block.type === "highlighted_resources" && effectiveOptions({ ...block, type: "highlighted_resources" }).selection === "default")) || customRefs.some(ref => ref.kind === "storage");
@@ -175,7 +176,7 @@ export async function readOverview(screenId?: string) {
       base.summary.jobsWaitingOldestSeconds = null;
     }
   }
-  const blocks: OverviewBlock[] = screen.blocks.filter(block => block.enabled).map(block => {
+  const blocks: OverviewBlock[] = visibleBlocks.map(block => {
     let data: OverviewBlock["data"] = null;
     let keys: string[] = [];
     if (block.type === "summary") { data = base.summary; keys = [snapshotKeys.overview]; }

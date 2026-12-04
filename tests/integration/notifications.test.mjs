@@ -101,7 +101,7 @@ test("webhook activation starts after commit and retries independently of notifi
   assert.equal(retry.finished_at, null);
   assert.equal(retry.attempts, 1);
   assert.ok(retry.due_at.getTime() > Date.now() + 110000);
-  await getDatabase().query("UPDATE notification_webhook_delivery SET due_at=now()");
+  await getDatabase().query("UPDATE notification_webhook_delivery SET due_at=now()-interval '1 second'");
   await deliverNextWebhook(signal, async (_url, key, id, body) => {
     assert.equal(key, "rotated-key"); assert.equal(id, eventId); assert.deepEqual(JSON.parse(body), job.body);
     return { status: 204 };
@@ -173,11 +173,11 @@ test("webhook retains pending events, skips silent and noncritical events and re
     assert.equal(result.event_id, event.id);
     assert.equal(result.outcome, "timeout");
     assert.equal(result.finished_at !== null, attempt === 5);
-    await db.query("UPDATE notification_webhook_delivery SET due_at=now()");
+    await db.query("UPDATE notification_webhook_delivery SET due_at=now()-interval '1 second'");
   }
   assert.equal(await deliverNextWebhook(signal), false);
   // A crash after sending attempt five leaves a lease but no receipt.
-  await db.query("UPDATE notification_webhook_delivery SET finished_at=NULL,lease=gen_random_uuid(),due_at=now()");
+  await db.query("UPDATE notification_webhook_delivery SET finished_at=NULL,lease=gen_random_uuid(),due_at=now()-interval '1 second'");
   let calls = 0;
   await deliverNextWebhook(signal, async () => { calls++; return { status:204 }; });
   assert.equal(calls, 0);

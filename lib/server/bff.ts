@@ -10,18 +10,27 @@ export class BffError extends Error {
   readonly code: string;
   constructor(status: number, code: string) { super(code); this.status = status; this.code = code; }
 }
+function failure(error: unknown) {
+  if (error instanceof AuthError || error instanceof BffError) return authJson({ error: { code: error.code } }, error.status);
+  if (error instanceof ZodError) return authJson({ error: { code: "invalid_request", fields: error.issues.map(issue => ({ path: issue.path.map(String).join("."), message: "Valor inválido." })) } }, 400);
+  return authJson({ error: { code: "internal_error" } }, 500);
+}
+function authorize(request: Request) {
+  const session = requireSession(request);
+  const editor = isEditor(session.user.email);
+  if (request.method !== "GET" && request.method !== "HEAD" && !editor) throw new BffError(403, "editor_required");
+  return editor;
+}
 export async function protectedResponse(request: Request, action: (editor: boolean) => Promise<unknown>, status = 200) {
   try {
-    const session = requireSession(request);
-    const editor = isEditor(session.user.email);
-    if (request.method !== "GET" && request.method !== "HEAD" && !editor) throw new BffError(403, "editor_required");
-    const body = await action(editor);
+    const body = await action(authorize(request));
     return status === 204 ? new Response(null, { status, headers: { "Cache-Control": "no-store" } }) : authJson(body, status);
-  } catch (error) {
-    if (error instanceof AuthError || error instanceof BffError) return authJson({ error: { code: error.code } }, error.status);
-    if (error instanceof ZodError) return authJson({ error: { code: "invalid_request", fields: error.issues.map(issue => ({ path: issue.path.map(String).join("."), message: "Valor inválido." })) } }, 400);
-    return authJson({ error: { code: "internal_error" } }, 500);
-  }
+  } catch (error) { return failure(error); }
+}
+/** Same session and editor rules as protectedResponse, for actions that build their own Response (binary bodies, custom cache headers). Errors stay JSON. */
+export async function protectedRawResponse(request: Request, action: (editor: boolean) => Promise<Response>) {
+  try { return await action(authorize(request)); }
+  catch (error) { return failure(error); }
 }
 export async function publicResponse(request: Request, action: () => Promise<unknown>, status = 200) {
   try {
@@ -29,11 +38,7 @@ export async function publicResponse(request: Request, action: () => Promise<unk
     if (!isPublicHost(request)) throw new BffError(403, "host_not_allowed");
     const body = await action();
     return status === 204 ? new Response(null, { status, headers: { "Cache-Control": "no-store" } }) : authJson(body, status);
-  } catch (error) {
-    if (error instanceof AuthError || error instanceof BffError) return authJson({ error: { code: error.code } }, error.status);
-    if (error instanceof ZodError) return authJson({ error: { code: "invalid_request", fields: error.issues.map(issue => ({ path: issue.path.map(String).join("."), message: "Valor inválido." })) } }, 400);
-    return authJson({ error: { code: "internal_error" } }, 500);
-  }
+  } catch (error) { return failure(error); }
 }
 export async function jsonBody(request: Request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") ?? "")) throw new BffError(400, "invalid_request");
@@ -52,6 +57,29 @@ export async function jsonBody(request: Request) {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch { throw new BffError(400, "invalid_request"); }
   finally { reader.releaseLock(); }
+}
+/** Raw request body read as a stream and capped at maxBytes. Larger bodies (declared or streamed) fail with 413 and the given code. */
+export async function binaryBody(request: Request, maxBytes: number, tooLarge = "payload_too_large") {
+  const declared = request.headers.get("Content-Length")?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) throw new BffError(413, tooLarge);
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      let part: ReadableStreamReadResult<Uint8Array>;
+      try { part = await reader.read(); } catch { throw new BffError(400, "invalid_request"); }
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > maxBytes) { await reader.cancel().catch(() => undefined); throw new BffError(413, tooLarge); }
+      chunks.push(part.value);
+    }
+  } finally { reader.releaseLock(); }
+  const body = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return body;
 }
 export function queryParams<T>(request: Request, schema: z.ZodType<T>): T {
   const params = new URL(request.url).searchParams;

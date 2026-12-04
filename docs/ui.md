@@ -1,6 +1,6 @@
 # Interface do dashboard
 
-`/` é o dashboard autenticado. O shell mantém marca Pulse, relógio de Fortaleza, modo TV, tela cheia e saída da sessão. A navegação contém apenas rotas implementadas. Não há sidebar, seletor de cenários simulados ou dados fictícios no aplicativo.
+`/` é o dashboard autenticado. O shell mantém marca Pulse, relógio de Fortaleza, modo TV, tela cheia e saída da sessão. A navegação contém apenas rotas implementadas. O painel enxuto para tablet fica em `/painel`: [Painel pessoal](painel.md). Não há sidebar, seletor de cenários simulados ou dados fictícios no aplicativo.
 
 ## Composição e dados
 

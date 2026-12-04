@@ -2,7 +2,6 @@
 
 import Image, { getImageProps } from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -65,7 +64,6 @@ const art = getImageProps({
 }).props;
 
 export function LoginView() {
-  const router = useRouter();
   const submitting = useRef(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const { issue } = useAuthStore();
@@ -85,7 +83,6 @@ export function LoginView() {
     setPasswordVisible(false);
     try {
       await getAuthController().login(data);
-      router.replace("/");
     } catch (error) {
       toast.error(messageOf(error));
     } finally {

@@ -224,3 +224,20 @@ model SignalMonitorSample {
   @@index([targetId, checkedAt])
   @@map("signal_monitor_sample")
 }
+
+model PanelProduct {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @db.VarChar(80)
+  description  String?  @db.VarChar(400)
+  photo        Bytes?
+  photoMime    String?  @map("photo_mime") @db.VarChar(32)
+  photoSize    Int?     @map("photo_size")
+  photoVersion String?  @map("photo_version") @db.VarChar(40)
+  displayOrder Int      @default(0) @map("display_order")
+  revision     Int      @default(1)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([displayOrder, id])
+  @@map("panel_product")
+}

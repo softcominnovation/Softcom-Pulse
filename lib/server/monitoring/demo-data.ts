@@ -1,5 +1,6 @@
 import "server-only";
 import { defaultDashboardBlocks, effectiveOptions, type PresentationDocument } from "../../config/presentation.ts";
+import { buildCustomAvailabilityCards, buildDefaultAvailabilityCards } from "../../dashboard/availability-cards.ts";
 import type { ResourceConfig } from "../../config/resources.ts";
 import type { ExternalServicePublic } from "../../config/external-services.ts";
 import type { StandaloneVpsCard, StandaloneVpsDetail, StandaloneVpsHighlight } from "../../config/standalone-vps.ts";
@@ -21,6 +22,7 @@ import type {
   VmWorkloads,
 } from "../../monitoring/contracts.ts";
 import type { Template } from "../../monitoring/templates.ts";
+import { overviewBlocks } from "./overview-blocks.ts";
 
 export function isDemoMode() {
   return process.env.PULSE_DEMO_MODE === "1" && process.env.PULSE_E2E !== "1";
@@ -787,7 +789,7 @@ export function buildDemoSignalTargets() {
       inboxDead: 0,
       oldestOutboxSeconds: 3,
       oldestInboxSeconds: 2,
-      checks: { database: "ok", redis: "ok", broker: "ok", workers: "ok" },
+      checks: { database: "ok", redis: "ok", broker: "ok", workers: "ok", knowledgeIndex: { jobsQueued: 5, jobsRunning: 2, itemsPending: 3 } },
       strip: makeStrip(40),
       uptime24h: { available: 1440, total: 1440 },
       uptime7d: { available: 10078, total: 10080 },
@@ -944,7 +946,7 @@ export function buildDemoPresentation(): { data: PresentationDocument; updatedAt
   };
 }
 
-export function buildDemoOverview(screenId?: string): ReadResult<Overview> {
+export function buildDemoOverview(screenId?: string, view?: "painel"): ReadResult<Overview> {
   const { data: document } = buildDemoPresentation();
   const screen = document.screens.find((s) => s.enabled && (!screenId || s.id === screenId)) ?? document.screens[0];
   const hosts = buildDemoHosts();
@@ -994,23 +996,34 @@ export function buildDemoOverview(screenId?: string): ReadResult<Overview> {
     },
   };
 
-  const availabilityPanel: AvailabilityPanelData = {
-    cards: [
+  function availabilityPanel(blockOptions: unknown): AvailabilityPanelData {
+    const options = effectiveOptions({ type: "highlighted_resources", options: blockOptions });
+    if (options.selection === "custom") {
+      return { cards: buildCustomAvailabilityCards(options.cards, {
+        resources: new Map(resources.filter(item => item.config.enabled).map(item => [item.id, item])),
+        probes: new Map(probeCards.filter(item => !item.paused).map(item => [item.id, item])),
+        vps: new Map(vpsHighlights.filter(item => item.enabled).map(item => [item.id, item])),
+        signalCards: new Map(signalCards.filter(item => item.enabled).map(item => [item.id, item])),
+      }) };
+    }
+    if (view === "painel") {
+      return { cards: buildDefaultAvailabilityCards(resources, probeCards, vpsHighlights, signalCards, options) };
+    }
+    return { cards: [
       ...probeCards.map((item) => ({ kind: "external_service" as const, item })),
       ...signalCards.map((item) => ({ kind: "signal_target" as const, item })),
       ...vpsHighlights.map((item) => ({ kind: "standalone_vps" as const, item })),
       ...resources.map((item) => ({ kind: "resource" as const, item })),
-    ],
-  };
+    ] };
+  }
 
-  const blocks = screen.blocks
-    .filter((block) => block.enabled)
+  const blocks = overviewBlocks(screen.blocks, view)
     .map((block) => {
       const data =
         block.type === "summary"
           ? summary
           : block.type === "highlighted_resources"
-            ? availabilityPanel
+            ? availabilityPanel(block.options)
             : block.type === "resource_card"
               ? resources[0] ?? null
               : block.type === "problems"

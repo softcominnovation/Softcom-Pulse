@@ -1,4 +1,5 @@
 import { storageScrollGeometry, storageScrollSurface } from "../fixtures/storage-scroll.mjs";
+import { compatibleBlockTypography } from "../../lib/server/monitor-compat/typography.generated.ts";
 import test, { before } from "node:test";
 import assert from "node:assert/strict";
 import { cp, mkdir } from "node:fs/promises";
@@ -163,6 +164,53 @@ async function listen(server) {
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${server.address().port}`;
 }
+test("classic problem details open read-only in an isolated iframe without changing dashboard geometry", { timeout: 60000 }, async () => {
+  await shipped(async base => {
+    const parent = createServer((_request, response) => {
+      response.setHeader("Content-Type", "text/html");
+      response.end(`<style>body{margin:0}iframe{width:1280px;height:720px;border:0}</style><iframe title="Monitor" sandbox="allow-scripts" src="${base}/monitor?compat=1"></iframe>`);
+    });
+    const address = await listen(parent), browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1366, height: 768 } }), errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(address);
+      const frame = page.frameLocator('iframe[title="Monitor"]'), panel = frame.locator(".block-problems");
+      const button = panel.locator(".problem-label").first();
+      await expect(button).toBeVisible();
+      for (const scale of [100, 200]) {
+        await panel.evaluate((node, { scale, css }) => {
+          node.setAttribute("data-monitor-font-scale", String(scale));
+          const style = document.createElement("style"); style.textContent = css; document.head.appendChild(style);
+        }, { scale, css: compatibleBlockTypography(scale) });
+        const sizes = await button.evaluate(node => [getComputedStyle(node).fontSize, getComputedStyle(node.parentElement).fontSize]);
+        assert.equal(sizes[0], sizes[1], "The label inherits its original text scale without enlargement");
+      }
+      const geometry = () => panel.evaluate(node => ({ width: node.offsetWidth, height: node.offsetHeight, x: node.offsetLeft, y: node.offsetTop }));
+      const before = await geometry();
+      await button.click();
+      const dialog = frame.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Host de origem");
+      await expect(dialog).toContainText("VM de origem");
+      await expect(dialog).toContainText("permissão de edição");
+      await expect(dialog.locator('input[type="checkbox"]')).toHaveCount(0);
+      await page.screenshot({ path: ".cache/screenshots/active-problem-classic-dialog.png" });
+      await dialog.getByRole("button", { name: "Fechar", exact: true }).click();
+      await expect(dialog).toBeHidden();
+      assert.deepEqual(await geometry(), before);
+      const longDescription = "Healthcheck falhou em " + "recurso".repeat(150);
+      await panel.locator(".detail-source p").first().evaluate((node, text) => { node.textContent = text; }, longDescription);
+      await button.click();
+      await expect(dialog).toContainText(longDescription);
+      const overflow = await dialog.locator("#compat-modal-body").evaluate(node => node.scrollWidth - node.clientWidth);
+      assert.ok(overflow <= 1, `Long problem description must wrap inside the classic modal: ${overflow}px`);
+      await dialog.getByRole("button", { name: "Fechar", exact: true }).click();
+      assert.deepEqual(await geometry(), before);
+      assert.deepEqual(errors, []);
+    } finally { await browser.close(); await new Promise(resolve => parent.close(resolve)); }
+  });
+});
 async function shipped(run) {
   const portServer = createServer(), address = await listen(portServer), port = new URL(address).port;
   await new Promise(resolve => portServer.close(resolve));

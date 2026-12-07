@@ -14,6 +14,7 @@ Antes de criar ou alterar telas, ler o [Design system Kobra do Pulse](design-sys
 | [Administração](administration.md) | Configuração, edição, revisão e prévias |
 | [Alertas de VMs](vm-agent-alerts.md) | Limites de CPU/RAM/disco do Agent, seleção de volumes e pares dos minicards |
 | [Infraestrutura](infrastructure.md) | Navegação e dados de host, VM e histórico |
+| [Problemas ativos](active-problems.md) | Detalhes da origem, ocultação por ocorrência no dashboard e restauração em Serviços |
 | [Templates](templates.md) | Identidade, capacidades e preferências de templates |
 | [Storages](storage.md) | Classificação por tag, capacidade, alertas de disco, configuração, cards e leitura pública |
 

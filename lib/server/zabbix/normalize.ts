@@ -7,7 +7,7 @@ import { deriveRatio, mapMetrics, provisionedCpuMaster, stateBinding } from "./m
 import { sourceKey, type SourceBindings, type Binding } from "./bindings.ts";
 import { correlatedHost, type MonitoringScope } from "./scope.ts";
 
-export type Trigger = { triggerid: string; hosts: { host: string }[]; items: { itemid: string }[] };
+export type Trigger = { triggerid: string; hosts: { host: string }[]; items: { itemid: string; key_?: string }[] };
 export function normalizeInventory(rawHosts: ZabbixHost[], items: Item[], asgardHostKey: string, vmLinks: MonitoringScope["vmLinks"], now = Date.now()) {
   const context = observationContext(items, now), bindings: SourceBindings = {}, itemResources = new Map<string, Problem["resource"]>();
   const containers: Container[] = [];
@@ -107,7 +107,18 @@ export function normalizeProblems(problems: ZabbixProblem[], triggers: Trigger[]
     const related = new Map<string, Problem["resource"]>();
     for (const item of trigger.items) { const resource = inventory.itemResources.get(item.itemid); if (resource) related.set(JSON.stringify(resource), resource); }
     if (!related.size) for (const host of trigger.hosts) if (inventory.hosts.some(h => h.hostKey === host.host)) { const r = { type: "host" as const, hostKey: host.host, reference: null }; related.set(JSON.stringify(r), r); }
-    return [...related.values()].map(resource => problemSchema.parse({ id: opaqueReference("problem", problem.eventid, JSON.stringify(resource)), resource, description: problem.name, severity: Number(problem.severity), visualState: Number(problem.severity) >= 4 ? "critical" : Number(problem.severity) >= 2 ? "warning" : "info", startedAt: new Date(Number(problem.clock) * 1000).toISOString() }));
+    return [...related.entries()].map(([resourceKey, resource]) => {
+      // A trigger can join several hosts/resources. Its context must follow the same
+      // item mapping as the problem, not every container mentioned by the trigger.
+      const items = trigger.items.filter(item => {
+        const mapped = inventory.itemResources.get(item.itemid);
+        return mapped ? JSON.stringify(mapped) === resourceKey
+          : related.size === 1 && trigger.hosts.length === 1 && trigger.hosts[0].host === resource.hostKey;
+      });
+      const containerNames = [...new Set(items.flatMap(item => item.key_?.startsWith("docker.container_info.") ? keyParts(item.key_).args.slice(0, 1) : []))];
+      return problemSchema.parse({ id: opaqueReference("problem", problem.eventid, resourceKey), resource, description: problem.name, severity: Number(problem.severity), visualState: Number(problem.severity) >= 4 ? "critical" : Number(problem.severity) >= 2 ? "warning" : "info", startedAt: new Date(Number(problem.clock) * 1000).toISOString(),
+        origin: { eventId: problem.eventid, triggerId: problem.objectid, ...(containerNames.length === 1 ? { containerName: containerNames[0] } : {}) } });
+    });
   });
 }
 export function summarize(inventory: ReturnType<typeof normalizeInventory>, problems: Problem[], criticalAffected: number | null): Summary {

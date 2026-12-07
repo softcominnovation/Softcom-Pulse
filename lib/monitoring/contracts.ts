@@ -58,6 +58,14 @@ export const resourceReferenceSchema = z.object({
 });
 export const problemSchema = z.object({
   resourceDisplayName: z.string().optional(),
+  hiddenFromDashboard: z.boolean().optional(),
+  origin: z.object({
+    eventId: z.string().max(64).optional(), triggerId: z.string().max(64).optional(),
+    hostName: name.optional(), vmName: name.optional(), vmId: z.string().max(64).nullable().optional(),
+    hypervisorName: name.optional(), containerName: name.optional(),
+    containerStatus: containerSchema.shape.status.optional(), containerHealth: containerSchema.shape.health.optional(),
+    observedAt: isoSchema.nullable().optional(), healthObservedAt: isoSchema.nullable().optional(),
+  }).optional(),
   id: opaqueId, resource: resourceReferenceSchema, description: z.string().max(4096), displayDescription: z.string().max(4096).optional(),
   severity: z.number().int().min(0).max(5), visualState: z.enum(["info", "warning", "critical", "unknown"]), startedAt: isoSchema,
 });

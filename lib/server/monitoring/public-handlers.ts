@@ -1,4 +1,5 @@
 import "server-only";
+import { applyOverviewProblemVisibility, applyProblemVisibility } from "./problem-visibility.ts";
 import { readNotificationRoute } from "../notifications/handlers.ts";
 import { z } from "zod";
 import { hostKeySchema, uuidSchema, historyRangeSchema } from "../../config/resources.ts";
@@ -101,7 +102,7 @@ async function readPublic(request: Request, segments: string[]) {
     const now = new Date().toISOString();
     const env = <T>(data: T) => ({ presentationStatus: "ready" as const, data, availability: "ready" as const, stale: false, lastUpdated: now, refreshAfterMs: 20000 });
     if (root === "dashboard" && second === "overview" && segments.length === 2) {
-      const overview = buildDemoOverview(queryParams(request, z.strictObject({ screenId: uuidSchema.optional() })).screenId);
+      const overview = await applyOverviewProblemVisibility(buildDemoOverview(queryParams(request, z.strictObject({ screenId: uuidSchema.optional() })).screenId));
       return {
         ...overview,
         data: redactPublicOverviewIps({
@@ -132,7 +133,7 @@ async function readPublic(request: Request, segments: string[]) {
     if (second === "hosts" && third && fourth === "vms" && fifth && sixth === "history" && segments.length === 6) {
       return buildDemoHistory({ type: "vm", hostKey: hostKeySchema.parse(third), reference: hostKeySchema.parse(fifth) }, queryParams(request, historyQuery).range);
     }
-    if (second === "problems" && segments.length === 2) { queryParams(request, emptyQuery); return env(buildDemoProblems()); }
+    if (second === "problems" && segments.length === 2) { queryParams(request, emptyQuery); return env(await applyProblemVisibility(buildDemoProblems())); }
     if (second === "services" && segments.length === 2) { queryParams(request, emptyQuery); return env(buildDemoConfiguredResources()); }
     if (second === "services" && third && segments.length === 3) {
       queryParams(request, emptyQuery);

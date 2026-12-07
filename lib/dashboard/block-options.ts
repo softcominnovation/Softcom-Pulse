@@ -36,7 +36,7 @@ export function selectVms(items: VirtualMachine[], options: OptionsByType["asgar
 }
 export function selectProblems(items: Problem[], options: OptionsByType["problems"]) {
   const sign = options.sortDirection === "asc" ? 1 : -1;
-  return items.filter(item => options.severities.includes(item.severity)).sort((a, b) => (options.sortBy === "severity" ? (a.severity - b.severity) * sign || b.startedAt.localeCompare(a.startedAt) : a.startedAt.localeCompare(b.startedAt) * sign) || a.id.localeCompare(b.id));
+  return items.filter(item => !item.hiddenFromDashboard && options.severities.includes(item.severity)).sort((a, b) => (options.sortBy === "severity" ? (a.severity - b.severity) * sign || b.startedAt.localeCompare(a.startedAt) : a.startedAt.localeCompare(b.startedAt) * sign) || a.id.localeCompare(b.id));
 }
 export function selectHighlights(items: ConfiguredResource[], options: OptionsByType["highlighted_resources"]) {
   const sign = options.sortDirection === "asc" ? 1 : -1;

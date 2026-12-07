@@ -1,0 +1,171 @@
+/* ══════════ Softcom Pulse (tablet) · tokens, base, shell e primitivos compartilhados ══════════
+   Porte do protótipo aprovado (painel-tablet.html). Tudo fica escopado em .painel.
+   Os valores vêm dos tokens do app (theme.css, kobra.css, globals.css), então o tema do app
+   (html.dark / data-theme, alternado pelo useUiStore) vale sozinho. Padrão do app: escuro.
+
+   Atenção: dentro de .painel, --muted é o TEXTO secundário do protótipo (= --muted-foreground do app).
+   Não use utilitários do Tailwind que leem --muted (bg-muted etc.) dentro do painel. */
+
+.painel {
+  /* Tema claro (html sem .dark) */
+  color-scheme: light;
+  --font-ui: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-num: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --ease-out: cubic-bezier(.23, 1, .32, 1);
+  --ease-exit: cubic-bezier(.4, 0, .6, 1);
+  --r-panel: 14px;
+  --r-card: 9px;
+  --r-control: 10px;
+  --r-pill: 5px;
+  --r-dialog: 24px;
+  --gut: clamp(16px, 3vw, 36px);
+  --bg: var(--shell-canvas);
+  --topbar: var(--background);
+  --surface: var(--card);
+  /* = --muted do app (mesmo valor nos dois temas); --muted aqui tem outro papel */
+  --raised: var(--secondary);
+  --service: color-mix(in oklab, var(--raised) 45%, var(--surface));
+  --selected: var(--secondary);
+  --line: var(--border);
+  --line-strong: var(--shell-line-strong);
+  /* --ring vem herdado do app: mesmo nome e mesmo valor do protótipo */
+  --text: var(--foreground);
+  --muted: var(--muted-foreground);
+  --faint: var(--shell-fg-faint);
+  --green: var(--success);
+  --amber: var(--warning);
+  --red: var(--error);
+  --blue: var(--info);
+  --good-bg: var(--badge-green-bg);
+  --warn-bg: var(--badge-amber-bg);
+  --bad-bg: color-mix(in oklab, var(--red) 12%, transparent);
+  --unknown-bg: var(--raised);
+  --info-bg: var(--badge-blue-bg);
+  --meter-track: color-mix(in oklab, var(--text) 10%, transparent);
+  --sweep: var(--skeleton-sweep);
+  --hover: color-mix(in oklab, var(--text) 5%, transparent);
+  --press: color-mix(in oklab, var(--text) 9%, transparent);
+  --on-tone: #fff;
+  --glow-mix: 9%;
+  --sheet-shadow: 0 28px 72px -20px rgb(0 0 0 / .25), 0 0 0 1px rgb(0 0 0 / .03);
+  --scrim: rgb(10 10 10 / .3);
+  /* "pulse" usa a cor do texto (globals.css), não laranja */
+  --brand-accent: var(--text);
+
+  position: relative;
+  min-height: 100dvh;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.45 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: clip;
+}
+
+.dark .painel {
+  color-scheme: dark;
+  --service: color-mix(in oklab, var(--raised) 40%, var(--surface));
+  --selected: #2c2c30;
+  --bad-bg: color-mix(in oklab, var(--red) 20%, transparent);
+  --meter-track: color-mix(in oklab, var(--text) 12%, transparent);
+  --on-tone: oklch(.17 0 0);
+  --glow-mix: 16%;
+  --sheet-shadow: 0 28px 72px -20px rgb(0 0 0 / .65), inset 0 1px 0 rgb(255 255 255 / .06);
+  --scrim: rgb(0 0 0 / .58);
+}
+
+html:has(.painel) { -webkit-text-size-adjust: 100%; overscroll-behavior-y: none; }
+
+/* Tons: só definem variáveis; cada peça decide onde usar. --tone-num é a cor do número herói. */
+.painel .t-good { --tone: var(--green); --tone-bg: var(--good-bg); --tone-num: var(--text); }
+.painel .t-warn { --tone: var(--amber); --tone-bg: var(--warn-bg); --tone-num: var(--amber); }
+.painel .t-bad { --tone: var(--red); --tone-bg: var(--bad-bg); --tone-num: var(--red); }
+.painel .t-info { --tone: var(--blue); --tone-bg: var(--info-bg); --tone-num: var(--text); }
+.painel .t-unknown { --tone: var(--muted); --tone-bg: var(--unknown-bg); --tone-num: var(--muted); }
+
+/* ══════════ Base ══════════ */
+:where(.painel) h1, :where(.painel) h2, :where(.painel) h3, :where(.painel) p,
+:where(.painel) dl, :where(.painel) dd, :where(.painel) ul, :where(.painel) figure { margin: 0; }
+:where(.painel) ul { padding: 0; list-style: none; }
+:where(.painel) button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: inherit; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+:where(.painel) a { color: inherit; -webkit-tap-highlight-color: transparent; }
+.painel svg.i { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.painel .num { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.painel .nw { white-space: nowrap; }
+.painel .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.painel :focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.painel .skip { position: absolute; left: 12px; top: -80px; z-index: 50; padding: 12px 16px; border-radius: var(--r-control); background: var(--text); color: var(--bg); text-decoration: none; font-weight: 600; }
+.painel .skip:focus { top: 12px; }
+
+/* ══════════ Shell: uma barra só (marca · módulos · relógio · tema) ══════════ */
+.painel .shell { position: relative; z-index: 3; background: var(--topbar); border-bottom: 1px solid var(--line); }
+.painel .bar { display: flex; align-items: center; gap: 18px; min-height: 64px; padding: 0 var(--gut); padding-top: env(safe-area-inset-top); }
+.painel .bar .pulse-brand { flex: none; }
+.painel .bar .pulse-brand strong span { color: var(--brand-accent); }
+
+.painel .tabs { display: flex; align-items: stretch; gap: 10px; align-self: stretch; flex: 1 1 auto; min-width: 0; margin-left: 10px; }
+.painel .tab-rail { display:flex; align-items:stretch; min-width:0; gap:18px; overflow-x:auto; overflow-y:hidden; scrollbar-width:none; }
+.painel .tab-rail::-webkit-scrollbar { display:none; }
+.painel .tab-rail .tab:focus-visible { outline-offset:-3px; }
+.painel .tab { position: relative; display: inline-flex; align-items: center; gap: 9px; min-height: 64px; padding: 0 2px; font-size: 15px; font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; flex: none; }
+.painel .tab svg.i { width: 18px; height: 18px; }
+.painel .tab[aria-current="page"] { color: var(--text); font-weight: 600; }
+.painel .tab[aria-current="page"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--text); }
+.painel .tab .tab-count { font: 500 13px/1.5 var(--font-num); font-style: normal; padding: 0 8px; border-radius: 9999px; background: var(--raised); color: var(--muted); }
+.painel .tab[aria-current="page"] .tab-count { color: var(--text); }
+.painel .tab-slot { align-self: center; display: inline-flex; align-items: center; gap: 9px; min-height: 44px; padding: 0 12px 0 10px; border: 1px dashed var(--line-strong); border-radius: var(--r-control); color: var(--faint); font-size: 14px; white-space: nowrap; flex: none; transition: color 150ms var(--ease-out), background-color 150ms var(--ease-out); }
+.painel .tab-slot svg.i { width: 18px; height: 18px; }
+@media (hover: hover) { .painel .tab-slot:hover { color: var(--text); background: var(--hover); } }
+
+.painel .clock { margin-left: auto; text-align: right; line-height: 1.15; flex: none; }
+.painel .clock b { display: block; font: 400 22px/1.15 var(--font-num); letter-spacing: -.7px; font-variant-numeric: tabular-nums; }
+.painel .clock small { display: block; font-size: 13px; letter-spacing: .06em; color: var(--muted); }
+.painel .icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: var(--r-control); color: var(--muted); flex: none; transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out); }
+.painel .icon-btn:active { background: var(--press); }
+@media (hover: hover) { .painel .icon-btn:hover { background: var(--hover); color: var(--text); } }
+
+/* ══════════ Palco ══════════ */
+.painel .stage { position: relative; display: block; overflow-x: clip; outline: none; }
+.painel .wrap { position: relative; max-width: 1280px; margin: 0 auto; padding: 0 var(--gut) calc(40px + env(safe-area-inset-bottom)); }
+
+/* Monitores externos */
+.painel.is-external { display:flex; flex-direction:column; height:100dvh; }
+.painel.is-external .shell { flex:none; }
+.painel.is-external .stage, .painel .ext-pane { display:flex; flex-direction:column; min-height:0; flex:1; }
+.painel .ext-toolbar { display:flex; align-items:center; gap:12px; padding:4px var(--gut); border-bottom:1px solid var(--line); background:var(--surface); }
+.painel .ext-toolbar h1 { flex:1; min-width:0; font-size:16px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.painel .ext-action { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 10px; border-radius:var(--r-control); font-size:14px; font-weight:600; color:var(--muted); }
+.painel .ext-action:hover { background:var(--hover); color:var(--text); }
+.painel .ext-pane iframe { flex:1; width:100%; min-height:0; border:0; }
+.painel .ext-empty { flex:1; display:grid; place-items:center; align-content:center; padding:24px; gap:12px; color:var(--muted); text-align:center; }
+.painel .ext-tab { max-width:170px; }
+.painel .ext-name { overflow:hidden; text-overflow:ellipsis; }
+.painel .ext-emoji { display:inline-grid; place-items:center; width:18px; height:18px; flex:none; font:16px/1 "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif; filter:grayscale(1); }
+.painel .ext-icon-row { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
+.painel .ext-pick { display:grid; place-items:center; width:44px; height:44px; border-radius:var(--r-control); background:var(--raised); color:var(--muted); }
+.painel .ext-pick svg.i { width:18px; height:18px; }
+.painel .ext-pick[aria-pressed="true"] { color:var(--text); box-shadow:inset 0 0 0 2px var(--ring); }
+.painel .pd-in.ext-custom { width:66px; min-height:44px; padding:5px; text-align:center; }
+.painel .ext-notice { position:fixed; z-index:10; inset:auto 16px 16px auto; max-width:calc(100% - 32px); padding:12px 16px; background:var(--surface); color:var(--text); border:1px solid var(--line); border-radius:var(--r-control); }
+/* ══════════ Responsivo (tablet primeiro) ══════════ */
+@media (max-width: 899px) {
+  .painel .bar { flex-wrap: wrap; column-gap: 14px; row-gap: 0; }
+  .painel .tabs { order: 10; flex: 1 0 100%; margin: 0 calc(-1 * var(--gut)); padding: 0 var(--gut); border-top: 1px solid var(--line); gap: 18px; }
+  .painel .tab { min-height: 52px; }
+  .painel .tab-rail { flex:1; }
+  .painel .ext-tab { max-width:150px; }
+}
+@media (max-width: 600px) {
+  .painel .ext-toolbar { gap:2px; }
+  .painel .ext-toolbar h1 { font-size:14px; }
+  .painel .ext-action { font-size:13px; padding-inline:7px; }
+  .painel .clock b { font-size: 19px; }
+  .painel .clock small { font-size: 13px; letter-spacing: .02em; }
+}
+@media (max-width: 420px) {
+  .painel .bar .pulse-brand strong { font-size: 18px; }
+  .painel .clock { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .painel *, .painel *::before, .painel *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

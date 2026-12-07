@@ -142,11 +142,26 @@ test("overview Docker totals use aggregate items even when stopped containers ar
   const f = zabbixFixture(), n = normalize(f), p = normalizeProblems(f.problems, f.triggers, n);
   assert.equal(n.containers.length, 1);
   assert.equal(p[0].resource.type, "docker_container");
+  assert.equal(p[0].origin.eventId, f.problems[0].eventid);
+  assert.equal(p[0].origin.triggerId, f.problems[0].objectid);
   assert.equal(summarize(n, p, 0).containersStopped, 4);
   assert.equal(summarize(n, p, 0).containersTotal, 5);
   f.items.find(i => i.key_ === "docker.containers.stopped").state = "1";
   assert.equal(summarize(normalize(f), p, 0).containersStopped, null);
 });
+test("problem container context belongs to its resource and never crosses hosts in a shared trigger", () => {
+  const a = { type: "docker_container", hostKey: "host-a", reference: "container-a" };
+  const b = { type: "host", hostKey: "host-b", reference: null };
+  const inventory = { hosts: [{ hostKey: "host-a" }, { hostKey: "host-b" }], itemResources: new Map([["1", a], ["2", b]]) };
+  const event = { eventid: "100", objectid: "10", name: "Combined problem", severity: "4", clock: "1796428800" };
+  const trigger = { triggerid: "10", hosts: [{ host: "host-a" }, { host: "host-b" }], items: [{ itemid: "1", key_: 'docker.container_info.state.health["/container-a"]' }, { itemid: "2", key_: "vm.memory.size[pavailable]" }] };
+  const problems = normalizeProblems([event], [trigger], inventory);
+  assert.equal(problems.find(item => item.resource.hostKey === "host-a").origin.containerName, "/container-a");
+  assert.equal(problems.find(item => item.resource.hostKey === "host-b").origin.containerName, undefined);
+  const singleHostFallback = normalizeProblems([event], [{ ...trigger, hosts: [{ host: "host-a" }], items: [trigger.items[0]] }], { ...inventory, itemResources: new Map() });
+  assert.equal(singleHostFallback[0].origin.containerName, "/container-a");
+});
+
 test("selectActiveProblems keeps enabled triggers and drops disabled or missing ones", () => {
   const problems = [
     { eventid: "1", objectid: "10" },

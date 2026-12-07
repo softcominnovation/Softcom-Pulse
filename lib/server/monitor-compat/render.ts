@@ -1,4 +1,5 @@
 import { effectiveOptions, type OptionsByType, type PresentationBlock } from "../../config/presentation.ts";
+import { problemDetailRows } from "../../monitoring/problems.ts";
 import { resolveAvailabilityPanel, type AvailabilityPanelCard } from "../../dashboard/availability-cards.ts";
 import { cardMetricOrder, type CardMetric } from "../../config/agent-monitoring.ts";
 import { vpsCardValues, vpsCardReadingMaxAgeMs } from "../../vps/labels.ts";
@@ -205,7 +206,11 @@ function renderBlock(model: CompatibleMonitor, configuration: PresentationBlock)
     case "problems": {
       const options = effectiveOptions({ ...configuration, type: "problems" });
       const problems = selectProblems(block.data as Problem[], options);
-      const rows = problems.map(problem => cells([badge(severities[problem.severity].label, severities[problem.severity].tone), `<strong>${h(problem.displayDescription ?? problem.description)}</strong><small>${h(problem.resourceDisplayName ?? problem.resource.hostKey)}</small>`, h(stamp(problem.startedAt))]));
+      const rows = problems.map(problem => {
+        const id = `compat-problem-${block.blockId}-${problem.id}`;
+        const detail = `<p class="problem-description">${h(problem.description)}</p><dl class="problem-identity">${[["Recurso", problem.resourceDisplayName ?? problem.resource.hostKey], ...problemDetailRows(problem)].map(([name, value]) => `<dt>${h(name)}</dt><dd>${h(value)}</dd>`).join("")}</dl><p>Para ocultar esta ocorrência no painel, acesse Serviços na área autenticada com permissão de edição.</p>`;
+        return cells([badge(severities[problem.severity].label, severities[problem.severity].tone), `<strong><button type="button" class="problem-label" data-open-detail="${h(id)}">${h(problem.displayDescription ?? problem.description)}</button></strong><small>${h(problem.resourceDisplayName ?? problem.resource.hostKey)}</small><div id="${h(id)}" class="detail-source" data-detail-title="Detalhes do problema">${detail}</div>`, h(stamp(problem.startedAt))]);
+      });
       return panel("Problemas ativos", rows.length ? table(["Severidade", "Problema", "Desde"], rows, options.visibleRows, "Problemas ativos") : empty("Nenhum problema ativo corresponde ao filtro."), `Última atualização: ${h(stamp(block.lastUpdated))}`, "", "warning");
     }
     case "host_inventory": {

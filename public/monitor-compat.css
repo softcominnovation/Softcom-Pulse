@@ -5,6 +5,10 @@ a { color: inherit; }
 button, select, a.control { color: #ededed; background: #191919; border: 1px solid #303030; border-radius: 8px; padding: 8px 11px; text-decoration: none; cursor: pointer; }
 button:focus, select:focus, a:focus, [tabindex]:focus { outline: 2px solid #aaa; outline-offset: 2px; }
 [hidden], .detail-source { display: none !important; }
+.block-problems button.problem-label { display: inline; padding: 0; margin: 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; line-height: inherit; text-align: inherit; }
+.problem-identity dt { color: #aaa; margin-top: 10px; }
+.problem-identity dd { margin: 0; overflow-wrap: break-word; }
+.problem-description { overflow-wrap: break-word; }
 .sr-only, .skip-link { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .skip-link:focus { width: auto; height: auto; left: 10px; top: 10px; background: #191919; padding: 12px; z-index: 100; }
 .pulse-topbar { display: flex; flex-wrap: wrap; align-items: center; width: 100%; padding: 12px 30px; background: #080808; border-bottom: 1px solid #303030; }

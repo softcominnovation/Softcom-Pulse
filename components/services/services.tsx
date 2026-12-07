@@ -25,6 +25,6 @@ function ServicesContent() {
       <section className="dashboard-panel"><div className="panel-heading"><Box aria-hidden="true" /><h2>Inventário de containers</h2></div>{inventory.data ? <ContainerInventory containers={inventory.data.data} stale={inventory.failed || inventory.data.stale} availability={inventory.data.availability} /> : <p className="panel-empty">{inventory.failed ? "Inventário indisponível. Tente atualizar." : "Carregando containers…"}</p>}</section>
     </>}
     <section className="dashboard-panel"><div className="panel-heading"><Activity aria-hidden="true" /><h2>Recursos configurados</h2></div><ReadNotice result={services.data} failed={services.failed} refresh={services.refresh} label="serviços configurados" />{services.data?.data.length ? <div className="resource-grid">{services.data.data.map(item => <ResourceCard key={item.id} item={item} stale={services.failed || !!services.data?.stale} compact />)}</div> : <p className="panel-empty">{services.loading ? "Carregando configurações…" : services.failed ? "Configurações indisponíveis nesta leitura." : "Nenhum recurso configurado no Pulse. Containers descobertos aparecem no inventário independentemente de cadastro."}</p>}</section>
-    <ProblemsPanel poll={problems} title="Problemas ativos" />
+    <ProblemsPanel poll={problems} title="Problemas ativos" showVisibility />
   </div>;
 }

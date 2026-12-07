@@ -1,5 +1,7 @@
 import { withAgentCards } from "./agent-presentation.ts";
 import "server-only";
+import { withProblemOrigins } from "../../monitoring/problems.ts";
+import { applyProblemVisibility } from "./problem-visibility.ts";
 import { readScopeSettings } from "../zabbix/scope.ts";
 import { z } from "zod";
 import { blockCatalog, effectiveOptions } from "../../config/presentation.ts";
@@ -25,6 +27,7 @@ import { listProbeCardsByIds, readProbeOverview } from "../probe/overview.ts";
 import { listHighlightedStandaloneVps, listStandaloneVpsByIds } from "../vps/repository.ts";
 import { listHighlightedSignalTargets, listSignalFlowTarget, listSignalServiceCards, listSignalTargetsByIds } from "../signal/repository.ts";
 import { readStorages } from "./storages.ts";
+import { overviewBlocks } from "./overview-blocks.ts";
 
 export function linkedMachineName(hostKey: string, hosts: Host[]) {
   const vm = hosts.flatMap(host => host.vms).find(item => item.linuxHostKey === hostKey);
@@ -91,7 +94,8 @@ export async function readContainers(hostKey?: string) {
 export async function readProblems() {
   const { batch, hosts, containers } = await readInventory("all", [snapshotKeys.problems]);
   const names = await readDisplayNames(hosts, containers);
-  return { ...readResult(operationalProblems(snapshotData(batch, snapshotKeys.problems, z.array(problemSchema), []), hosts).map(names.problem), batch, [snapshotKeys.problems]), presentationStatus: names.status };
+  const problems = withProblemOrigins(operationalProblems(snapshotData(batch, snapshotKeys.problems, z.array(problemSchema), []), hosts).map(names.problem), hosts.map(names.host), containers.map(names.container));
+  return { ...readResult(await applyProblemVisibility(problems), batch, [snapshotKeys.problems]), presentationStatus: names.status };
 }
 export async function readServices(id?: string) {
   const allConfigs = await listResources();
@@ -103,11 +107,11 @@ export async function readServices(id?: string) {
   const resources = configs.map(config => configuredResource(config, { ...current, hosts: current.hosts.map(operationalHost).map(names.host), containers: current.containers.map(names.container) }));
   return { ...readResult(id ? resources[0] : resources, current.batch, configs.flatMap(resourceKeys)), presentationStatus: names.status };
 }
-export async function readOverview(screenId?: string) {
+export async function readOverview(screenId?: string, view?: "painel") {
   const presentation = await getPresentation();
   const screen = presentation.data.screens.find(item => item.enabled && (!screenId || item.id === screenId));
   if (!screen) throw new BffError(404, "screen_not_found");
-  const visibleBlocks = screen.blocks.filter(block => block.enabled);
+  const visibleBlocks = overviewBlocks(screen.blocks, view);
   const includeHighlights = visibleBlocks.some(block => block.type === "highlighted_resources");
   const customRefs = collectCustomAvailabilityRefs(visibleBlocks);
   const needsStorage = visibleBlocks.some(block => block.type === "storage_summary" || (block.type === "highlighted_resources" && effectiveOptions({ ...block, type: "highlighted_resources" }).selection === "default")) || customRefs.some(ref => ref.kind === "storage");
@@ -137,7 +141,8 @@ export async function readOverview(screenId?: string) {
   const hostMetricsSources = Object.fromEntries(allConfigs
     .filter(config => config.resourceType === "host" && config.enabled)
     .map(config => [config.zabbixHostKey, hostMetricsPreference(config.presentation)]));
-  const problems = operationalProblems(snapshotData(current.batch, snapshotKeys.problems, z.array(problemSchema), []), current.hosts).map(names.problem);
+  const allProblems = await applyProblemVisibility(withProblemOrigins(operationalProblems(snapshotData(current.batch, snapshotKeys.problems, z.array(problemSchema), []), current.hosts).map(names.problem), named.hosts, named.containers));
+  const problems = allProblems.filter(problem => !problem.hiddenFromDashboard);
   base.asgardSummary = { host: base.asgardSummary.host ? names.host(operationalHost(base.asgardSummary.host)) : null, vms: base.asgardSummary.vms.filter(vm => !isVmTemplate(vm)).map(names.vm) };
   if (visibleBlocks.some(block => block.type === "asgard_summary")) {
     const hostKey = base.asgardSummary.host?.hostKey ?? (await readScopeSettings().catch(() => null))?.asgardHostKey;
@@ -145,7 +150,7 @@ export async function readOverview(screenId?: string) {
     if (matches.length === 1) base.asgardSummary.resourceConfigId = matches[0].id;
   }
   if (base.summary.vms !== null) base.summary.vms = current.batch.snapshots.get(snapshotKeys.hosts) ? current.hosts.reduce((n, host) => n + operationalHost(host).vms.length, 0) : null;
-  if (base.summary.problems !== null) base.summary.problems = current.batch.snapshots.get(snapshotKeys.problems) ? problems.length : null;
+  if (base.summary.problems !== null) base.summary.problems = current.batch.snapshots.get(snapshotKeys.problems) ? allProblems.length : null;
   const probe = await readProbeOverview(visibleBlocks.some(block => block.type === "uptime_list")).catch(() => ({ externalServices: [], uptimeBoard: [] }));
   const standaloneVps = await listHighlightedStandaloneVps().catch(() => []);
   const signalCards = await listHighlightedSignalTargets().catch(() => []);
@@ -175,7 +180,7 @@ export async function readOverview(screenId?: string) {
       base.summary.jobsWaitingOldestSeconds = null;
     }
   }
-  const blocks: OverviewBlock[] = screen.blocks.filter(block => block.enabled).map(block => {
+  const blocks: OverviewBlock[] = visibleBlocks.map(block => {
     let data: OverviewBlock["data"] = null;
     let keys: string[] = [];
     if (block.type === "summary") { data = base.summary; keys = [snapshotKeys.overview]; }

@@ -30,7 +30,7 @@ Todas as respostas usam `Cache-Control: no-store`. `/api/health` permanece públ
 
 ## Persistência humana
 
-Prisma gerencia `monitored_resource_config`, `pulse_settings` e `vm_template_config`. Campos físicos são snake_case, objetos públicos são camelCase. UUID do Pulse identifica uma configuração de recurso; templates usam a identidade opaca de pai/tipo/ID do hipervisor, persistida apenas para vincular preferências humanas. ID técnico de container, hostid/itemid do Zabbix, estado operacional, métricas, histórico, usuários e credenciais não são persistidos nessas tabelas. Contrato de templates, labels e classificação: [Templates](templates.md).
+Prisma gerencia `monitored_resource_config`, `pulse_settings`, `vm_template_config` e `panel_product` (catálogo do [painel pessoal](#painel-pessoal-produtos)). Campos físicos são snake_case, objetos públicos são camelCase. UUID do Pulse identifica uma configuração de recurso; templates usam a identidade opaca de pai/tipo/ID do hipervisor, persistida apenas para vincular preferências humanas. ID técnico de container, hostid/itemid do Zabbix, estado operacional, métricas, histórico, usuários e credenciais não são persistidos nessas tabelas. Contrato de templates, labels e classificação: [Templates](templates.md).
 
 `monitored_resource_config` contém `id`, `resourceType`, `source`, `zabbixHostKey`, `selectorType`, `selectorValue`, `displayName`, `dashboardEnabled`, `critical`, `displayOrder`, `presentation`, `enabled`, `createdAt` e `updatedAt`.
 
@@ -157,6 +157,7 @@ Envelope público: `{data, availability, stale, lastUpdated, refreshAfterMs}`. A
 | Rota GET | data |
 |---|---|
 | `/api/dashboard/overview?screenId=<uuid>` | Overview da primeira tela habilitada ou da tela solicitada |
+| `/api/dashboard/overview?view=painel` | Visão autenticada do tablet. Preserva os blocos configurados e completa os tipos ausentes com disponibilidade de serviços e fluxo do Signal. |
 | `/api/monitoring/hosts` | Host[] |
 | `/api/monitoring/hosts/:hostKey` | Host; ausente: 404 |
 | `/api/monitoring/hosts/:hostKey/containers` | Container[]; host ausente: 404 |
@@ -260,6 +261,22 @@ Leituras usam MGET incluindo sync. Só aceitam chaves declaradas no manifesto e 
 `markSyncFailure` muda o status atomicamente, preservando última geração/dados/TTL; registra lastAttemptAt e um código curto permitido. Sem snapshot cria somente indicação de falha, com lastSuccessfulAt null. Não persiste erro bruto nem credencial. LastSuccessfulAt é o nome canônico desde a fase 03; não há propriedade paralela lastSuccessAt.
 
 Retenção: SNAPSHOT_TTL_SECONDS default 300s. Freshness do ciclo: SNAPSHOT_STALE_AFTER_MS default 60000ms, ao menos duas vezes COLLECTOR_INTERVAL_MS (15000–30000, default 20000), e estritamente menor que o TTL. Configuração inválida retorna 503. Stale considera falha OU idade do ciclo, mesmo se o Collector morreu sem registrar erro. Métricas consideram observedAt e validUntil calculado da cadência/heartbeat/evidência; o limite global de 60s não é aplicado cegamente a itens por evento. Ciclo vencido ou falho invalida a confiança em estado/health; último valor numérico pode permanecer com quality stale. Redis inacessível retorna 503. Após expirar toda a retenção, não há evidência em cache para recuperar lastUpdated. Perder cache não remove configurações PostgreSQL. [Variáveis e operação](environment.md).
+
+## Painel pessoal: produtos
+
+Catálogo do módulo Produtos de `/painel` ([Painel pessoal](painel.md)), na tabela `panel_product`. Leitura: qualquer colaborador autenticado. Escrita: só editor (403 `editor_required`). Ordem da lista: `displayOrder`, depois `id`.
+
+| Rota | Contrato |
+|---|---|
+| `GET /api/painel/products` | 200 `{data: PanelProduct[]}` |
+| `POST /api/painel/products` | Corpo `{name, description?}`; 201 `{data: PanelProduct}`. Acima de 60 produtos, 409 `product_limit` |
+| `PATCH /api/painel/products/{id}` | Corpo `{expectedRevision, name?, description?, displayOrder?}`; 200 `{data}`. Revisão vencida: 409 `revision_conflict` |
+| `DELETE /api/painel/products/{id}` | 204 |
+| `GET /api/painel/products/{id}/photo?v=<photoVersion>` | Bytes da foto com `ETag`, `nosniff` e 304; com `v` igual à versão atual, cache privado imutável. Sem foto: 404 `not_found` |
+| `PUT /api/painel/products/{id}/photo` | Corpo binário cru (`image/jpeg`, `image/png` ou `image/webp`, até 2 MiB); 200 `{data}`. Tipo errado ou bytes que não batem: 415 `photo_invalid`; acima do limite: 413 `photo_too_large` |
+| `DELETE /api/painel/products/{id}/photo` | 200 `{data}` |
+
+`PanelProduct` = `{id, name, description|null, hasPhoto, photoVersion|null, displayOrder, revision, createdAt, updatedAt}`. A foto não vem na lista: o cliente busca cada uma pela rota própria, usando `photoVersion` como chave de cache. ID fora do formato UUID: 400 `invalid_request`. Produto inexistente: 404 `not_found`. Banco fora: 503 `database_unavailable`. Nome sem espaços nas pontas e sem caracteres de controle; a migration repete as regras em CHECK. Gravações usam advisory lock transacional 734021013. No modo demo, o catálogo fica em memória.
 
 ## Erros e verificação
 

@@ -16,6 +16,7 @@ function initialPresentation(newId) { const document = initialV2(newId); documen
 import { publishSnapshots, markSyncFailure, readSnapshotBatch, readResult, snapshotKeys as keys } from "../../lib/server/cache/snapshots.ts";
 import * as handlers from "../../lib/server/monitoring/handlers.ts";
 import { opaqueReference } from "../../lib/server/zabbix/observations.ts";
+import { emptySummary } from "../../lib/monitoring/contracts.ts";
 import { saveVmConfig, listVmConfigs } from "../../lib/server/config/vms.ts";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -132,7 +133,7 @@ const originalFetch = globalThis.fetch;
 const hostConfig = { resourceType: "host", zabbixHostKey: "asgard", dashboardEnabled: true };
 const editorEmail = "editor@pulse.test";
 const user = { id: 42, email: editorEmail, administrador: false, permissoes: [] };
-const publicTables = ["_prisma_migrations", "external_service", "external_service_sample", "monitored_resource_config", "notification_change", "notification_event", "notification_incident", "notification_stream_state", "notification_target_state", "notification_webhook", "notification_webhook_delivery", "pulse_settings", "signal_infra_link", "signal_monitor_sample", "signal_service", "signal_target", "standalone_vps", "storage_config", "vm_display_config", "vm_template_config", "vps_monitor_sample", "vps_stack"];
+const publicTables = ["_prisma_migrations", "external_service", "external_service_sample", "monitored_resource_config", "notification_change", "notification_event", "notification_incident", "notification_stream_state", "notification_target_state", "notification_webhook", "notification_webhook_delivery", "panel_product", "pulse_settings", "signal_infra_link", "signal_monitor_sample", "signal_service", "signal_target", "standalone_vps", "storage_config", "vm_display_config", "vm_template_config", "vps_monitor_sample", "vps_stack"];
 const request = (path = "/", method = "GET", body, auth = token) => new Request("http://localhost/api" + path, {
   method, headers: { "Content-Type": "application/json", ...(auth ? { Authorization: "Bearer " + auth } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 });
@@ -145,6 +146,65 @@ const metric = value => ({ value, unit: "percent", observedAt: at(), quality: "f
 const evidence = () => ({ source: "zabbix", observedAt: at(), basis: "item" });
 const host = (hostKey = "asgard") => ({ hostKey, name: hostKey, role: "unknown", availability: "reachable", metrics: { cpuUsagePercent: metric(0) }, storages: [], filesystems: [], interfaces: [], vms: [], evidence: evidence() });
 const container = (name = "evolution.1.a", hostKey = "asgard") => ({ reference: randomUUID(), hostKey, name, image: "example:1", status: "running", health: "not_configured", metrics: { cpuUsagePercent: metric(0) }, evidence: evidence(), containerId: "private-transient-id" });
+
+test("problem visibility persists per occurrence, hides every dashboard and retains services and source evidence", async () => {
+  const id = "problem-visibility-fixture", problem = { id, resource: { type: "host", hostKey: "asgard", reference: null }, description: "Memory high", severity: 2, visualState: "warning", startedAt: at() };
+  const entries = { [keys.hosts]: [host()], [keys.problems]: [problem, { ...problem, id: id + "-other" }], [keys.overview]: { summary: { ...emptySummary(), problems: 2 }, asgardSummary: { host: host(), vms: [] } } };
+  const previousPublicHosts = process.env.PULSE_PUBLIC_HOSTS;
+  process.env.PULSE_PUBLIC_HOSTS = "public.example.test";
+  const publicRead = async segments => {
+    const response = await publicGet(new Request("http://public.example.test/api/public/" + segments.join("/"), { headers: { Host: "public.example.test" } }), segments);
+    assert.equal(response.status, 200); return response.json();
+  };
+  const update = hiddenFromDashboard => handlers.problemVisibilityPut(request("/monitoring/problems/" + id + "/visibility", "PUT", { hiddenFromDashboard }), params({ id }));
+  try {
+    await publish(entries);
+    assert.equal((await update(true)).status, 200); assert.equal((await update(true)).status, 200);
+    await getPrisma().$disconnect(); delete globalThis.pulsePrisma;
+    await globalThis.pulseDatabase.end(); delete globalThis.pulseDatabase;
+    const all = (await (await handlers.problemsGet(request())).json()).data;
+    assert.equal(all.length, 2); assert.equal(all.find(item => item.id === id).hiddenFromDashboard, true);
+    assert.equal((await publicRead(["monitoring", "problems"])).data.find(item => item.id === id).hiddenFromDashboard, true);
+    for (const overview of [await (await handlers.overviewGet(request())).json(), await publicRead(["dashboard", "overview"])]) {
+      assert.equal(overview.data.problems.some(item => item.id === id), false);
+      assert.equal(overview.data.summary.problems, 2);
+      for (const block of overview.data.blocks.filter(item => item.type === "problems")) assert.deepEqual(block.data.map(item => item.id), [id + "-other"]);
+    }
+    assert.equal(JSON.parse(await cache.get(keys.problems)).data.some(item => item.hiddenFromDashboard), false);
+    const otherId = id + "-other";
+    assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", { hiddenFromDashboard: true }), params({ id: otherId }))).status, 200);
+    for (const overview of [await (await handlers.overviewGet(request())).json(), await publicRead(["dashboard", "overview"])]) {
+      assert.deepEqual(overview.data.problems, []);
+      assert.equal(overview.data.summary.problems, 2);
+      for (const block of overview.data.blocks.filter(item => item.type === "problems")) assert.deepEqual(block.data, []);
+    }
+    const allHidden = (await publicRead(["monitoring", "problems"])).data;
+    assert.equal(allHidden.length, 2); assert.ok(allHidden.every(item => item.hiddenFromDashboard));
+    assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", { hiddenFromDashboard: false }), params({ id: otherId }))).status, 200);
+    assert.equal((await update(false)).status, 200);
+    assert.equal((await (await handlers.overviewGet(request())).json()).data.problems.length, 2);
+    await update(true);
+    await publish({ ...entries, [keys.problems]: [{ ...problem, id: id + "-new-occurrence" }] });
+    assert.equal((await (await handlers.problemsGet(request())).json()).data[0].hiddenFromDashboard, false);
+    assert.equal((await update(false)).status, 404);
+  } finally {
+    await getDatabase().query("DELETE FROM pulse_settings WHERE key=ANY($1::text[])", [["problem_visibility:" + id, "problem_visibility:" + id + "-other"]]);
+    await clearSnapshots();
+    if (previousPublicHosts === undefined) delete process.env.PULSE_PUBLIC_HOSTS; else process.env.PULSE_PUBLIC_HOSTS = previousPublicHosts;
+  }
+});
+
+test("problem visibility rejects visitors, viewers, invalid input and stale evidence without writes", async () => {
+  const id = "problem-security-fixture", payload = { hiddenFromDashboard: true };
+  const viewer = sealEnvelope({ type: "access", token: "viewer", user: { ...user, email: "viewer@pulse.test" }, sessionId: randomUUID(), expiresAt: Date.now() + 60000 });
+  for (const [auth, status] of [[null, 401], [viewer, 403]]) assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", payload, auth), params({ id }))).status, status);
+  assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", { hiddenFromDashboard: "true" }), params({ id }))).status, 400);
+  assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", payload), params({ id: "bad/key" }))).status, 400);
+  assert.equal((await publicGet(request("/public/monitoring/problems/" + id + "/visibility", "PUT", payload), ["monitoring", "problems", id, "visibility"])).status, 405);
+  await clearSnapshots();
+  assert.equal((await handlers.problemVisibilityPut(request("/", "PUT", payload), params({ id }))).status, 409);
+  assert.equal((await getDatabase().query("SELECT key FROM pulse_settings WHERE key=$1", ["problem_visibility:" + id])).rowCount, 0);
+});
 
 test("three metric migration upgrades existing choices and defaults without changing other configuration", async () => {
   const client = await getDatabase().connect();

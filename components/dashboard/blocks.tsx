@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ProblemDetails } from "@/components/infrastructure/problem-details";
 import { usePathname } from "next/navigation";
 import { PlaceLink } from "@/components/layout/place-link";
 import { Activity, ArrowRight, Box, Layers, Server, TriangleAlert } from "lucide-react";
@@ -155,7 +156,7 @@ export function DashboardBlock({ block, failed, probes = [], vps = [], signalCar
     case "problems": {
       const options = effectiveOptions({ ...block, type: "problems" }), all = block.data as Problem[], problems = selectProblems(all, options);
       return <Panel title="Problemas ativos" icon={<TriangleAlert aria-hidden="true" />} rows={options.visibleRows} note={`${problems.length !== all.length ? `${problems.length} exibidos de ${all.length} · ` : ""}Última atualização: ${timestamp(block.lastUpdated)}${stale ? " · Dados desatualizados" : ""}`}>
-        {problems.length ? <ul className="problem-list" tabIndex={0} aria-label="Lista de problemas ativos">{problems.map(problem => <li key={problem.id}><SeverityPill severity={problem.severity} /><div><p title={problem.displayDescription ? problem.description : undefined}>{problem.displayDescription ?? problem.description}</p><small>{problem.resourceDisplayName ?? problem.resource.hostKey}</small></div><time dateTime={problem.startedAt}>{timestamp(problem.startedAt)}</time></li>)}</ul> : <p className="panel-empty">{stale || block.availability !== "ready" ? "Sem evidência atual de problemas." : all.length ? "Nenhum problema corresponde ao filtro." : "Nenhum problema ativo informado pela origem."}</p>}
+        {problems.length ? <ul className="problem-list" tabIndex={0} aria-label="Lista de problemas ativos">{problems.map(problem => <li key={problem.id}><SeverityPill severity={problem.severity} /><div><p><ProblemDetails problem={problem} stale={stale} /></p><small>{problem.resourceDisplayName ?? problem.resource.hostKey}</small></div><time dateTime={problem.startedAt}>{timestamp(problem.startedAt)}</time></li>)}</ul> : <p className="panel-empty">{stale || block.availability !== "ready" ? "Sem evidência atual de problemas." : all.length ? "Nenhum problema corresponde ao filtro." : "Nenhum problema ativo informado pela origem."}</p>}
       </Panel>;
     }
     default: return <Panel title="Bloco indisponível" icon={<TriangleAlert aria-hidden="true" />}><p className="panel-empty">Visualização ainda não disponível.</p></Panel>;

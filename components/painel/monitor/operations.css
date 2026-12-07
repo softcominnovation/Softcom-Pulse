@@ -1,0 +1,115 @@
+.painel .mon-operations {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin-top: 20px;
+}
+.painel .mon-op-panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  background: var(--surface);
+}
+.painel .mon-op-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 48px;
+  padding: 4px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.painel .mon-op-heading > svg { width: 17px; height: 17px; color: var(--muted); }
+.painel .mon-op-heading h2 { font-size: 16px; line-height: 1.25; font-weight: 700; letter-spacing: -.02em; }
+.painel .mon-op-count { margin-left: auto; color: var(--muted); font-size: 13px; }
+.painel .mon-op-details {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin: -4px -12px -4px auto;
+  width: 44px;
+  height: 44px;
+  color: var(--muted);
+  border-radius: var(--r-control);
+}
+.painel .mon-op-details:is(:hover, :active) { color: var(--text); background: var(--hover); }
+.painel .mon-op-details:focus-visible, .painel .mon-service-scroll:focus-visible { outline-offset: -3px; }
+.painel .mon-op-empty, .painel .mon-op-note { padding: 14px 16px; font-size: 14px; color: var(--muted); }
+.painel .mon-op-note { padding-block: 6px; }
+
+.painel .mon-service-scroll { max-height: 21rem; overflow: auto; }
+.painel .mon-service-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  text-align: left;
+  font: 500 13px/1.3 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+}
+.painel .mon-service-table :is(th, td) {
+  padding: 4px 7px;
+  font-size: inherit;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.painel .mon-service-table :is(th, td):first-child { width: 38%; padding-left: 14px; }
+.painel .mon-service-table :is(th, td):nth-child(2) { width: 20%; color: var(--muted); }
+.painel .mon-service-table :is(th, td):last-child { padding-right: 14px; }
+.painel .mon-service-table :is(th, td):nth-child(n+3) { text-align: right; }
+.painel .mon-service-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+  background: var(--service);
+  color: var(--muted);
+  font-weight: 600;
+  padding-block: 7px;
+}
+.painel .mon-service-table tbody :is(td, th) { height: 44px; }
+.painel .mon-service-table tbody th { padding-block: 0; }
+.painel .mon-service-table tbody tr + tr > * { border-top: 1px solid var(--line); }
+.painel .mon-service-name {
+  display: flex; gap: 6px; align-items: center; width: 100%; min-width: 0; min-height: 44px;
+  font: 600 1em/1.3 var(--font-ui);
+}
+.painel .mon-service-name svg.i { width: 14px; height: 14px; color: var(--tone); }
+.painel .mon-service-name > span:not(.sr-only) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.painel .mon-service-name:hover { background: var(--hover); }
+.painel .mon-service-name:focus-visible { outline-offset: -2px; }
+.painel .mon-service-table .mon-meter { height: 5px; margin-top: 3px; }
+.painel .mon-flow-body { padding: 14px 16px 12px; }
+.painel .mon-flow-target, .painel .mon-flow-caption { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 8px; }
+.painel .mon-flow-target { font-size: 14px; overflow-wrap: anywhere; }
+.painel .mon-flow-target strong { font-weight: 600; }
+.painel .mon-flow-target .mon-tag { font-size: 12px; }
+.painel .mon-flow-uptime { margin: 16px 0 12px; }
+.painel .mon-flow-uptime dt { font-size: 13px; font-weight: 600; color: var(--muted); }
+.painel .mon-flow-uptime dd {
+  margin: 3px 0 0;
+  font: 750 clamp(36px, 4.2vw, 54px)/1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.045em;
+}
+.painel .mon-flow-body .mon-strip.is-big { height: 24px; }
+.painel .mon-flow-caption { margin-top: 5px; font-size: 12px; color: var(--muted); }
+.painel .mon-flow-queues {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+  margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line);
+}
+.painel .mon-flow-queues dt { font-size: 12px; color: var(--muted); }
+.painel .mon-flow-queues dd { margin: 2px 0 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 899px) {
+  .painel .mon-operations { gap: 10px; }
+  .painel .mon-op-heading, .painel .mon-flow-body { padding-inline: 12px; }
+  .painel .mon-service-table :is(th, td) { padding-inline: 4px; }
+  .painel .mon-service-table :is(th, td):first-child { padding-left: 8px; }
+  .painel .mon-service-table :is(th, td):last-child { padding-right: 8px; }
+}
+@media (max-width: 739px) {
+  .painel .mon-operations { grid-template-columns: minmax(0, 1fr); }
+}

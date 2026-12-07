@@ -20,16 +20,21 @@ function failedResponse(request: Request, error: unknown) {
   response.headers.set("X-Request-ID", requestId);
   return response;
 }
-export async function protectedResponse(request: Request, action: (editor: boolean) => Promise<unknown>, status = 200) {
+export async function protectedRawResponse(request: Request, action: (editor: boolean) => Promise<Response>) {
   try {
     const session = requireSession(request);
     const editor = isEditor(session.user.email);
     if (request.method !== "GET" && request.method !== "HEAD" && !editor) throw new BffError(403, "editor_required");
-    const body = await action(editor);
-    return status === 204 ? new Response(null, { status, headers: { "Cache-Control": "no-store" } }) : authJson(body, status);
+    return await action(editor);
   } catch (error) {
     return failedResponse(request, error);
   }
+}
+export function protectedResponse(request: Request, action: (editor: boolean) => Promise<unknown>, status = 200) {
+  return protectedRawResponse(request, async editor => {
+    const body = await action(editor);
+    return status === 204 ? new Response(null, { status, headers: { "Cache-Control": "no-store" } }) : authJson(body, status);
+  });
 }
 export async function publicResponse(request: Request, action: () => Promise<unknown>, status = 200) {
   let response: Response;
@@ -61,6 +66,29 @@ export async function jsonBody(request: Request, maximumBytes = 65536) {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
   } catch { throw new BffError(400, "invalid_request"); }
   finally { reader.releaseLock(); }
+}
+/** Raw request body read as a stream and capped at maxBytes. Larger bodies (declared or streamed) fail with 413 and the given code. */
+export async function binaryBody(request: Request, maxBytes: number, tooLarge = "payload_too_large") {
+  const declared = request.headers.get("Content-Length")?.trim();
+  if (declared && /^\d+$/.test(declared) && Number(declared) > maxBytes) throw new BffError(413, tooLarge);
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      let part: ReadableStreamReadResult<Uint8Array>;
+      try { part = await reader.read(); } catch { throw new BffError(400, "invalid_request"); }
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > maxBytes) { await reader.cancel().catch(() => undefined); throw new BffError(413, tooLarge); }
+      chunks.push(part.value);
+    }
+  } finally { reader.releaseLock(); }
+  const body = new Uint8Array(bytes);
+  let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+  return body;
 }
 export function queryParams<T>(request: Request, schema: z.ZodType<T>): T {
   const params = new URL(request.url).searchParams;

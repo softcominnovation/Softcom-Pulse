@@ -9,8 +9,18 @@ import { Button } from "@/components/ui/button";
 export function AuthGate({ children, publicOnly = false }: { children: ReactNode; publicOnly?: boolean }) {
   const { status, issue } = useAuthStore();
   const router = useRouter();
-  const redirect = status === "anonymous" && !publicOnly ? "/login" : status === "authenticated" && publicOnly ? "/" : null;
-  useEffect(() => { if (redirect) router.replace(redirect); }, [redirect, router]);
+  const redirect = status === "anonymous" && !publicOnly ? "login" : status === "authenticated" && publicOnly ? "app" : null;
+  useEffect(() => {
+    if (!redirect) return;
+    const query = new URLSearchParams(window.location.search);
+    const panel = redirect === "login" ? window.location.pathname === "/painel" : query.get("destino") === "painel";
+    if (!panel) { router.replace(redirect === "login" ? "/login" : "/"); return; }
+    const tab = query.get("aba");
+    const target = new URL(redirect === "login" ? "/login" : "/painel", window.location.origin);
+    if (redirect === "login") target.searchParams.set("destino", "painel");
+    if (tab === "produtos" || (tab && /^externo-[a-z0-9-]{1,64}$/.test(tab))) target.searchParams.set("aba", tab);
+    router.replace(target.pathname + target.search);
+  }, [redirect, router]);
   if (status === "loading" || redirect) return (
     <main className="grid min-h-dvh place-items-center px-4">
       <p role="status" className="flex items-center gap-3 text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-5 animate-spin" />Verificando sessão…</p>

@@ -29,7 +29,7 @@ const vm = (name, linuxHostKey, cpu, ram) => ({
   evidence: { source: "zabbix", observedAt: "2026-10-08T00:00:00.000Z", basis: "item" },
 });
 
-test("default / hypervisor uses the same CPU/RAM as the Asgard VM list row", () => {
+test("explicit hypervisor uses the same CPU/RAM as the Asgard VM list row", () => {
   const linux = agent("vm-squad-ia-01", 1.8, 5);
   const hosts = [hypervisor([vm("vm-squad-ia-01", "vm-squad-ia-01", 2.9, 37.1)]), linux];
   const resolved = resolveCardCpuRam(linux, hosts, "hypervisor");
@@ -38,7 +38,7 @@ test("default / hypervisor uses the same CPU/RAM as the Asgard VM list row", () 
   assert.equal(resolved.metrics.memoryUsagePercent.value, 37.1);
 });
 
-test("auto prefers the VM list metrics when the host is linked", () => {
+test("auto preserves hypervisor RAM for legacy guest snapshots without availability provenance", () => {
   const linux = agent("vm-squad-ia-01", 1.8, 5);
   const hosts = [hypervisor([vm("vm-squad-ia-01", "vm-squad-ia-01", 2.9, 37.1)]), linux];
   const resolved = resolveCardCpuRam(linux, hosts, "auto");

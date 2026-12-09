@@ -1,4 +1,5 @@
 import "server-only";
+import { applyOverviewProblemVisibility, applyProblemVisibility, problemIdSchema, problemVisibilitySchema, saveProblemVisibility } from "./problem-visibility.ts";
 import { z } from "zod";
 import { hostKeySchema, uuidSchema, historyRangeSchema } from "../../config/resources.ts";
 import { createResource, updateResource, deleteResource, getPresentation, savePresentation, getResource, listResources } from "../config/repository.ts";
@@ -200,7 +201,7 @@ export function presentationPut(request: Request) {
 export function overviewGet(request: Request) {
   return protectedResponse(request, async () => {
     const { screenId, view } = queryParams(request, z.strictObject({ screenId: uuidSchema.optional(), view: z.literal("painel").optional() }));
-    if (isDemoMode()) return buildDemoOverview(screenId, view);
+    if (isDemoMode()) return applyOverviewProblemVisibility(buildDemoOverview(screenId, view));
     return readOverview(screenId, view);
   });
 }
@@ -250,8 +251,19 @@ export function vmContainersGet(request: Request, context: Params<"hostKey" | "v
 export function problemsGet(request: Request) {
   return protectedResponse(request, async () => {
     queryParams(request, emptyQuery);
-    if (isDemoMode()) return demoEnv(buildDemoProblems());
+    if (isDemoMode()) return demoEnv(await applyProblemVisibility(buildDemoProblems()));
     return readProblems();
+  });
+}
+export function problemVisibilityPut(request: Request, context: Params<"id">) {
+  return protectedResponse(request, async () => {
+    queryParams(request, emptyQuery);
+    const id = problemIdSchema.parse((await context.params).id);
+    const { hiddenFromDashboard } = problemVisibilitySchema.parse(await jsonBody(request));
+    const current = isDemoMode() ? demoEnv(buildDemoProblems()) : await readProblems();
+    if (current.stale || current.availability !== "ready") throw new BffError(409, "problem_evidence_unavailable");
+    if (!current.data.some(problem => problem.id === id)) throw new BffError(404, "problem_not_found");
+    return { data: await saveProblemVisibility(id, hiddenFromDashboard) };
   });
 }
 export function servicesGet(request: Request) {

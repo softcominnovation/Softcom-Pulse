@@ -52,7 +52,7 @@ export function numericSeries(binding: Binding, rows: Row[], from: number, till:
     const held = !trends && previous && start + i * step - previous.clock <= binding.maxGapSeconds ? previous : undefined;
     points.push({ timestamp: iso(Math.max(from, start + i * step)), value: bucket?.at(-1)?.value ?? held?.value ?? null, min: bucket ? Math.min(...bucket.map(p => p.min)) : held?.min ?? null, max: bucket ? Math.max(...bucket.map(p => p.max)) : held?.max ?? null });
   }
-  return { key: binding.key, unit: binding.unit, aggregation: trends ? "hourly_average" : "last_min_max", points };
+  return { ...(binding.memoryBasis ? { memoryBasis: binding.memoryBasis } : {}), key: binding.key, unit: binding.unit, aggregation: trends ? "hourly_average" : "last_min_max", points };
 }
 const health = { "1": "starting", "2": "unhealthy", "3": "healthy", "4": "not_configured" } as Record<string, string>;
 function discreteValue(binding: Binding, value?: string) {

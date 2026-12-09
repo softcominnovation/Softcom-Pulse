@@ -1,3 +1,4 @@
+import { resolveMemory } from "./vm-memory.ts";
 import type { CardMetric } from "../config/agent-monitoring.ts";
 import { agentMonitoring, legacyCardMetrics } from "../config/agent-monitoring.ts";
 import { agentBindingValid, agentCapacity } from "./agent-monitoring.ts";
@@ -26,36 +27,17 @@ function pickCpuRam(metrics: Metrics): Metrics {
 }
 
 function linkedVm(hostKey: string, hosts: Host[]): VirtualMachine | undefined {
-  return hosts.flatMap(host => host.vms).find(vm => vm.linuxHostKey === hostKey);
+  const matches = hosts.flatMap(host => host.vms).filter(vm => vm.linuxHostKey === hostKey);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-/**
- * CPU/RAM on availability + infrastructure host cards.
- * - hypervisor: same metrics as the Asgard VM list row (`vm.metrics`)
- * - agent: Linux host / Zabbix Agent metrics
- * - auto: listagem (VM) when linked; otherwise Agent
- */
-export function resolveCardCpuRam(
-  host: Host,
-  hosts: Host[],
-  preference: CardMetricsPreference = "hypervisor",
-): { metrics: Metrics; source: CardMetricsSource } {
-  if (host.role !== "linux") {
-    return { metrics: pickCpuRam(host.metrics), source: "hypervisor" };
-  }
-
-  const agent = pickCpuRam(host.metrics);
+/** CPU retains the existing preference; RAM is resolved independently using guest availability. */
+export function resolveCardCpuRam(host: Host, hosts: Host[], preference: CardMetricsPreference = "auto"): { metrics: Metrics; source: CardMetricsSource } {
+  if (host.role !== "linux") return { metrics: pickCpuRam(host.metrics), source: "hypervisor" };
   const vm = linkedVm(host.hostKey, hosts);
   const listing = vm && hasCpuOrRam(vm.metrics) ? pickCpuRam(vm.metrics) : null;
-
-  if (preference === "agent") return { metrics: agent, source: "agent" };
-  if (preference === "hypervisor") {
-    if (listing) return { metrics: listing, source: "hypervisor" };
-    return { metrics: agent, source: "agent" };
-  }
-
-  if (listing) return { metrics: listing, source: "hypervisor" };
-  return { metrics: agent, source: "agent" };
+  const source = preference !== "agent" && listing ? "hypervisor" : "agent";
+  return { source, metrics: { ...(source === "hypervisor" ? listing : pickCpuRam(host.metrics)), ...resolveMemory(host.metrics, vm?.metrics, preference) } };
 }
 
 export function mergeCardCpuRam(base: Metrics, preferred: Metrics): Metrics {
@@ -63,14 +45,14 @@ export function mergeCardCpuRam(base: Metrics, preferred: Metrics): Metrics {
     ...base,
     ...preferred,
     cpuUsagePercent: preferred.cpuUsagePercent ?? base.cpuUsagePercent,
-    memoryUsagePercent: preferred.memoryUsagePercent ?? base.memoryUsagePercent,
-    memoryUsedBytes: preferred.memoryUsedBytes ?? base.memoryUsedBytes,
-    memoryTotalBytes: preferred.memoryTotalBytes ?? base.memoryTotalBytes,
+    memoryUsagePercent: "memoryUsagePercent" in preferred ? preferred.memoryUsagePercent : base.memoryUsagePercent,
+    memoryUsedBytes: "memoryUsedBytes" in preferred ? preferred.memoryUsedBytes : base.memoryUsedBytes,
+    memoryTotalBytes: "memoryTotalBytes" in preferred ? preferred.memoryTotalBytes : base.memoryTotalBytes,
   };
 }
 
 export function hostMetricsPreference(presentation: { metricsSource?: CardMetricsPreference } | undefined): CardMetricsPreference {
-  return presentation?.metricsSource ?? "hypervisor";
+  return presentation?.metricsSource ?? "auto";
 }
 
 /** Explicit metrics own the minicard; legacy flags never produce a third reading. */

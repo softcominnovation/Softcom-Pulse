@@ -1,3 +1,4 @@
+import { vmMemoryMetrics, memoryDescription } from "../../monitoring/vm-memory.ts";
 import { effectiveOptions, type OptionsByType, type PresentationBlock } from "../../config/presentation.ts";
 import { problemDetailRows } from "../../monitoring/problems.ts";
 import { resolveAvailabilityPanel, type AvailabilityPanelCard } from "../../dashboard/availability-cards.ts";
@@ -49,11 +50,12 @@ function panel(title: string, body: string, foot = "", state = "", icon: Monitor
 function controlContent(icon: MonitorIcon, label: string) { return `${monitorIcon(icon)}<span data-control-label>${h(label)}</span>`; }
 function empty(text: string) { return `<p class="panel-empty">${h(text)}</p>`; }
 function reading(label: string, metric: Metric | undefined, stale: boolean, now: number, series = "cpu", currentOnly = false, context = "") {
+  context ||= metric?.memoryBasis ? memoryDescription(metric) : "";
   const valid = currentMetric(metric, stale, now) && (!currentOnly || metric?.unit === "percent"), old = isOld(metric, stale, now);
   const width = valid && metric?.unit === "percent" ? Math.min(100, Math.max(0, metric.value!)) : 0;
   return `<div class="reading${old ? " metric-old" : ""}"${currentOnly || metric?.unit === "percent" ? ' data-usage-percent' : ""}${currentOnly ? ' data-current-only="true"' : ""}${expiry(metric?.validUntil)} title="${h(context ? context + " · " : "")}${h(old ? "Dado desatualizado · " : "")}${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${currentOnly && !valid ? "—" : h(metricValue(metric))}</strong><span class="metric-meter ${series}"><i style="width:${width}%"></i></span></div>`;
 }
-function rawMetric(label: string, metric: Metric | undefined, stale: boolean, now: number) { return `<div class="reading${isOld(metric, stale, now) ? " metric-old" : ""}"${expiry(metric?.validUntil)} title="${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${h(metricValue(metric))}</strong></div>`; }
+function rawMetric(label: string, metric: Metric | undefined, stale: boolean, now: number) { return `<div class="reading${isOld(metric, stale, now) ? " metric-old" : ""}"${expiry(metric?.validUntil)} title="${h(metric?.memoryBasis ? memoryDescription(metric) + " · " : "")}${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${h(metricValue(metric))}</strong></div>`; }
 function percent(label: string, value: number | null, series = "cpu", missing = "Sem dados", validUntil?: string) {
   const known = value !== null && Number.isFinite(value);
   return `<div class="reading" data-usage-percent${validUntil ? ` data-current-only="true"${expiry(validUntil)}` : ""}><span>${h(label)}</span><strong>${known ? h(number(value, 1)) + "%" : h(missing)}</strong><span class="metric-meter ${series}"><i style="width:${known ? Math.min(100, Math.max(0, value!)) : 0}%"></i></span></div>`;
@@ -151,7 +153,7 @@ function asgardPanel(model: CompatibleMonitor, data: AsgardSummary, block: Prese
   const vms = selectVms(data.vms, options, stale, now);
   const hasDisk = data.vms.some(vm => vm.metrics.diskUsagePercent || vm.metrics.diskUsedBytes || vm.metrics.diskTotalBytes);
   const metrics = `<div class="metric-grid asgard-metrics">${reading("CPU", host.metrics.cpuUsagePercent, stale, now)}${reading("RAM", host.metrics.memoryUsagePercent ?? host.metrics.memoryUsedBytes, stale, now, "memory")}${host.storages.map(storage => reading(storage.name, storage.metrics.diskUsagePercent ?? storage.metrics.diskUsedBytes, stale, now, "disk")).join("")}</div>`;
-  const rows = vms.map(vm => cells([`<strong>${h(vm.displayName ?? vm.name)}</strong>`, hostState(vm, stale, now), reading("", vm.metrics.cpuUsagePercent, stale, now), reading("", vm.metrics.memoryUsagePercent ?? vm.metrics.memoryUsedBytes, stale, now, "memory"), ...(hasDisk ? [reading("", vm.metrics.diskUsagePercent ?? vm.metrics.diskUsedBytes, stale, now, "disk")] : [])]));
+  const rows = vms.map(vm => cells([`<strong>${h(vm.displayName ?? vm.name)}</strong>`, hostState(vm, stale, now), reading("", vm.metrics.cpuUsagePercent, stale, now), reading("", vmMemoryMetrics(vm).memoryUsagePercent ?? vmMemoryMetrics(vm).memoryUsedBytes, stale, now, "memory"), ...(hasDisk ? [reading("", vm.metrics.diskUsagePercent ?? vm.metrics.diskUsedBytes, stale, now, "disk")] : [])]));
   return panel(`${host.displayName ?? host.name} · armazenamento & VMs`, metrics + (rows.length ? table(["VM no Asgard", "Estado", "CPU", "RAM", ...(hasDisk ? ["Disco · hipervisor"] : [])], rows, options.visibleRows, "VMs dentro de ASGARD") : empty("Nenhuma VM corresponde ao filtro.")), `<span class="metric-legend"><span class="cpu">CPU</span><span class="memory">RAM</span><span class="disk">Disco</span></span><span>${number(data.vms.filter(vm => vm.state === "running" && !evidenceExpired(vm, stale, now)).length)} em execução de ${number(data.vms.length)} VMs</span>`, hostState(host, stale, now), "server", attrs);
 }
 function storagePanel(item: StorageView | null, stale: boolean, now: number, visibleRows: number, attrs = ""): string {
@@ -217,11 +219,11 @@ function renderBlock(model: CompatibleMonitor, configuration: PresentationBlock)
       const options = effectiveOptions({ ...configuration, type: "host_inventory" });
       const hosts = sortInventory(block.data as Host[], options, stale, now);
       const cards = hosts.map(host => {
-        const resolved = resolveCardCpuRam(host, block.data as Host[], model.overview?.data.hostMetricsSources?.[host.hostKey] ?? "hypervisor");
+        const resolved = resolveCardCpuRam(host, block.data as Host[], model.overview?.data.hostMetricsSources?.[host.hostKey] ?? "auto");
         const metrics = mergeCardCpuRam(host.metrics, resolved.metrics);
-        return `<article class="host-card">${heading(host.displayName ?? host.name, hostState(host, stale, now))}<p class="muted">${h(host.role === "hypervisor" ? "Hipervisor · Zabbix" : resolved.source === "agent" ? "Linux · Agent" : "Linux · igual à listagem")}</p><div class="metric-grid">${reading("CPU", metrics.cpuUsagePercent, stale, now)}${reading("RAM", metrics.memoryUsagePercent ?? metrics.memoryUsedBytes, stale, now, "memory")}${rawMetric("Tempo ativo", host.metrics.uptimeSeconds, stale, now)}</div><small>Leitura ${h(stamp(host.evidence.observedAt))}</small></article>`;
+        return `<article class="host-card">${heading(host.displayName ?? host.name, hostState(host, stale, now))}<p class="muted">${h(host.role === "hypervisor" ? "Hipervisor · Zabbix" : resolved.source === "agent" ? "Linux · Agent" : "Linux · CPU do hipervisor")}</p><div class="metric-grid">${reading("CPU", metrics.cpuUsagePercent, stale, now)}${reading("RAM", metrics.memoryUsagePercent ?? metrics.memoryUsedBytes, stale, now, "memory")}${rawMetric("Tempo ativo", host.metrics.uptimeSeconds, stale, now)}</div><small>Leitura ${h(stamp(host.evidence.observedAt))}</small></article>`;
       });
-      return panel("Hosts monitorados", cards.length ? `<div class="host-card-grid" tabindex="0" role="region" aria-label="Hosts monitorados" style="max-height:${options.visibleRows * 100}px">${cards.join("")}</div>` : empty("Nenhum host disponível."), "CPU/RAM do card: padrão = listagem de VMs · Agent opcional em Recursos.");
+      return panel("Hosts monitorados", cards.length ? `<div class="host-card-grid" tabindex="0" role="region" aria-label="Hosts monitorados" style="max-height:${options.visibleRows * 100}px">${cards.join("")}</div>` : empty("Nenhum host disponível."), "CPU: hipervisor quando associado · RAM automática: disponibilidade no Agent.");
     }
     case "uptime_list": {
       const options = effectiveOptions({ ...configuration, type: "uptime_list" });

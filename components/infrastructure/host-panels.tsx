@@ -1,4 +1,5 @@
 "use client";
+import { vmMemoryMetrics } from "@/lib/monitoring/vm-memory";
 
 import { displayName } from "@/lib/monitoring/display-names";
 
@@ -52,12 +53,13 @@ export function VmTable({ vms, stale, detailed = false, selected, range = "24h",
   const trigger = useRef<HTMLButtonElement | null>(null), table = useRef<HTMLDivElement | null>(null);
   const compactDisk = !detailed && vms.some(vm => vm.metrics.diskUsagePercent || vm.metrics.diskUsedBytes || vm.metrics.diskTotalBytes);
   return <><div ref={table} className="vm-table-scroll" tabIndex={0} role="region" aria-label="Máquinas virtuais do hipervisor">{!vms.length && <p className="panel-empty">Nenhuma VM informada na coleta atual.</p>}<table className={`vm-summary ${detailed ? "vm-details-table" : ""}`}><thead><tr><th scope="col">VM no Asgard</th><th scope="col">Estado</th><th scope="col">CPU</th><th scope="col">RAM</th>{compactDisk && <th scope="col">Disco · hipervisor</th>}{detailed && <><th scope="col">Disco virtual</th><th scope="col">Filesystem · Agent</th><th scope="col">Tempo ativo</th><th scope="col">Evidência</th><th scope="col">Serviços e containers</th></>}</tr></thead><tbody>{vms.map(vm => {
+    const memory = vmMemoryMetrics(vm);
     const agent = vm.linuxHostKey ? hosts.find(host => host.hostKey === vm.linuxHostKey && host.role === "linux") : undefined;
     return <tr key={vm.vmKey} className={selected === vm.vmKey ? "vm-selected" : undefined}>
       <th scope="row"><PlaceLink className="vm-name-link" prefetch={false} onNavigate={() => window.scrollTo(0, 0)} href={asgardUrl(vm.parentHostKey, vm.vmKey, range)} aria-current={selected === vm.vmKey ? "true" : undefined}>{displayName(vm)}{selected === vm.vmKey && <span className="sr-only"> · VM selecionada</span>}</PlaceLink>{detailed && <small>ID {vm.vmId ?? "não informado"} · {vm.linuxHostKey ? <PlaceLink href={hostUrl(vm.linuxHostKey, range)}>Detalhes do Agent</PlaceLink> : "Sem Agent associado"}</small>}</th>
       <td><Status value={vm.state} stale={evidenceExpired(vm, stale, now)} /></td>
       <td><MetricValue metric={vm.metrics.cpuUsagePercent} stale={stale} compact meter={detailed} />{detailed && <VmCpuCount vm={vm} stale={stale} />}</td>
-      <td>{detailed ? <>{vm.metrics.memoryUsagePercent && <MetricValue metric={vm.metrics.memoryUsagePercent} stale={stale} series="memory" compact />}<small>Usada / total</small><div className="vm-memory-capacity"><MetricValue metric={vm.metrics.memoryUsedBytes} stale={stale} compact /><span aria-hidden="true">/</span><MetricValue metric={vm.metrics.memoryTotalBytes} stale={stale} compact /></div></> : <MetricValue metric={vm.metrics.memoryUsagePercent ?? vm.metrics.memoryUsedBytes} stale={stale} series="memory" compact meter={false} />}</td>
+      <td>{detailed ? <>{memory.memoryUsagePercent && <MetricValue metric={memory.memoryUsagePercent} stale={stale} series="memory" compact />}<small>Usada / total</small><div className="vm-memory-capacity"><MetricValue metric={memory.memoryUsedBytes} stale={stale} compact /><span aria-hidden="true">/</span><MetricValue metric={memory.memoryTotalBytes} stale={stale} compact /></div></> : <MetricValue metric={memory.memoryUsagePercent ?? memory.memoryUsedBytes} stale={stale} series="memory" compact meter={false} />}</td>
       {compactDisk && <td><MetricValue metric={vm.metrics.diskUsagePercent ?? vm.metrics.diskUsedBytes ?? vm.metrics.diskTotalBytes} stale={stale} series="disk" compact /><small>{vm.metrics.diskUsagePercent || vm.metrics.diskUsedBytes ? "Uso reportado" : "Capacidade virtual"}</small></td>}
       {detailed && <><td><MetricValue metric={vm.metrics.diskTotalBytes} stale={stale} series="disk" compact /><small>Capacidade no hipervisor</small></td><td><VmAgentSummary vm={vm} agent={agent} stale={stale} /></td><td><MetricValue metric={vm.metrics.uptimeSeconds} stale={stale} compact /></td><td><time dateTime={vm.evidence.observedAt ?? undefined}>{timestamp(vm.evidence.observedAt)}</time></td><td><Button className="vm-workloads-action" aria-label={`Serviços e containers de ${displayName(vm)}`} onClick={event => { trigger.current = event.currentTarget; setWorkloadsVm(vm); }}>Ver serviços</Button></td></>}
     </tr>;
@@ -73,12 +75,12 @@ export function HostInventory({ hosts, stale, compact = false, visibleRows, metr
   const linkHosts = inventoryHosts ?? hosts;
   return <section className={`dashboard-panel host-inventory ${compact ? "host-inventory-compact" : ""}`} style={visibleRows ? { "--visible-rows": visibleRows } as CSSProperties : undefined}><div className="panel-heading"><Server aria-hidden="true" /><h2>Hosts monitorados</h2></div>
     {hosts.length ? <div className="host-card-grid" tabIndex={compact ? 0 : undefined} role="region" aria-label="Inventário de hosts">{hosts.map(host => {
-      const preference = metricsSources?.[host.hostKey] ?? "hypervisor";
+      const preference = metricsSources?.[host.hostKey] ?? "auto";
       const card = resolveCardCpuRam(host, linkHosts, preference);
       const metrics = mergeCardCpuRam(host.metrics, card.metrics);
-      const perspective = host.role === "hypervisor" ? "Hipervisor · Zabbix" : host.role === "linux" ? (card.source === "hypervisor" ? "Linux · igual à listagem" : "Linux · Agent") : "Origem não identificada";
+      const perspective = host.role === "hypervisor" ? "Hipervisor · Zabbix" : host.role === "linux" ? (card.source === "hypervisor" ? "Linux · CPU do hipervisor" : "Linux · Agent") : "Origem não identificada";
       return <article className="host-card" key={host.hostKey}><ServiceTitle status={<Status value={host.availability} stale={evidenceExpired(host, stale, now)} />}><h3><PlaceLink href={host.role === "hypervisor" ? asgardUrl(host.hostKey) : hostUrl(host.hostKey)}>{displayName(host)}</PlaceLink></h3></ServiceTitle><p>{perspective}</p><dl className="detail-metrics"><div><dt>CPU</dt><dd><MetricValue metric={metrics.cpuUsagePercent} stale={stale} compact /></dd></div><div><dt>RAM</dt><dd><MetricValue metric={metrics.memoryUsagePercent ?? metrics.memoryUsedBytes} stale={stale} series="memory" compact /></dd></div><div><dt>Tempo ativo</dt><dd><MetricValue metric={host.metrics.uptimeSeconds} stale={stale} compact /></dd></div><div><dt>{host.role === "hypervisor" ? "VMs operacionais" : "Filesystems"}</dt><dd>{number(host.role === "hypervisor" ? host.vms.length : host.filesystems.length)}</dd></div></dl></article>;
     })}</div> : <p className="panel-empty">Nenhum host disponível no escopo atual.</p>}
-    <p className="panel-foot">CPU/RAM do card: padrão = listagem de VMs · Agent opcional em Recursos.</p>
+    <p className="panel-foot">CPU: hipervisor quando associado · RAM automática: disponibilidade no Agent.</p>
   </section>;
 }

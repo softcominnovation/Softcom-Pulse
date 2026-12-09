@@ -13,7 +13,7 @@ const commonPresentation = {
 export const hostPresentationSchema = z.strictObject({
   ...commonPresentation,
   /** CPU/RAM on Disponibilidade + Infra host cards. Default = same source as the Asgard VM list. */
-  metricsSource: cardMetricsSourceSchema.default("hypervisor"),
+  metricsSource: cardMetricsSourceSchema.default("auto"),
   cardMetrics: cardMetricsSchema.optional(),
 });
 export const containerPresentationSchema = z.strictObject({

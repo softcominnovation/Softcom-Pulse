@@ -22,7 +22,7 @@ const inputSchema = z.strictObject({
   key: z.string().min(1).max(256).refine(value => !value.startsWith("$")), family: z.enum(["availability", "status", "health", "problems", "metrics"]),
   source: z.enum(["zabbix", "probe", "vps", "signal"]), eventType: z.enum(["unavailable", "attention", "problem", "usage"]),
   messageCode: notificationMessageSchema, observation: observationSchema,
-  usage: z.object({ metric: z.enum(["cpu", "memory", "disk"]), limit: z.number(), token: z.string(), sampleAt: z.number(), validUntil: z.number(), value: z.number().nullable(), rule: z.string(), scopeRevision: z.number() }).optional(),
+  usage: z.object({ definition: z.string().max(64).optional(), metric: z.enum(["cpu", "memory", "disk"]), limit: z.number(), token: z.string(), sampleAt: z.number(), validUntil: z.number(), value: z.number().nullable(), rule: z.string(), scopeRevision: z.number() }).optional(),
   metricContext: metricContextSchema.optional(),
   diagnostic: diagnosticSchema.optional().catch(undefined),
   resourceIdentity: z.string().min(1).max(256).optional(),

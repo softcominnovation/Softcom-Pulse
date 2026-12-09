@@ -12,6 +12,18 @@ import { initialPublicMonitorSettings } from "../lib/server/monitor-compat/setti
 import { buildDemoHosts, buildDemoOverview, buildDemoPresentation } from "../lib/server/monitoring/demo-data.ts";
 import { monitorFixture } from "./fixtures/monitor-compat.mjs";
 
+test("classic VM rows consume the same memory projection without changing their markup or raw CPU", () => {
+  const model = monitorFixture(), vm = model.overview.data.asgardSummary.vms[0];
+  const metric = { value: 29.91, unit: "percent", quality: "fresh", memoryBasis: "available", observedAt: new Date().toISOString() };
+  const raw = structuredClone(vm.metrics), before = renderCompatibleContent(model);
+  vm.displayMemory = { memoryUsagePercent: metric };
+  const after = renderCompatibleContent(model);
+  assert.match(after, /29,9%/);
+  assert.match(after, /RAM do Agent · baseada em memória disponível/);
+  assert.equal((before.match(/<tr/g) ?? []).length, (after.match(/<tr/g) ?? []).length);
+  assert.deepEqual(vm.metrics, raw);
+});
+
 test("classic Storage table applies display selection independently and keeps its original public ordinal", () => {
   const model = monitorFixture(), item = model.overview.data.blocks.find(block => block.type === "storage_summary").data.target;
   item.visibleFilesystemKeys = [item.volumes[1].key];

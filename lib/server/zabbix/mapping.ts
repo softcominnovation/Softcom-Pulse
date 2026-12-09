@@ -35,7 +35,7 @@ export function metricRule(item: Item): Rule | null {
   else if (base === "system.cpu.num" && !args.length && item.value_type === "3") result = rule("osCpuCount", "count", [""]);
   else if (base === "system.cpu.util" && !args.length) result = percent("cpuUsagePercent");
   else if (base === "system.cpu.util" && args[1] === "idle") result = rule("cpuUsagePercent", "percent", ["%"], -1, 100);
-  else if (base === "vm.memory.util") result = percent("memoryUsagePercent");
+  else if ((base === "vm.memory.util" || base === "vm.memory.utilization") && !args.length) result = percent("memoryUsagePercent");
   else if (base === "vm.memory.size" && args[0] === "total") result = bytes("memoryTotalBytes");
   else if (base === "vm.memory.size" && args[0] === "used") result = bytes("memoryUsedBytes");
   else if (/^vfs.fs.(dependent.size|size)$/.test(base)) result = ({ used: bytes("diskUsedBytes"), total: bytes("diskTotalBytes"), pused: percent("diskUsagePercent") })[args[1]];

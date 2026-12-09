@@ -1,4 +1,5 @@
 "use client";
+import { memoryDescription } from "@/lib/monitoring/vm-memory";
 import { useIncidentAttributes } from "@/components/notifications/incident-highlight";
 import { AvailabilityCardHeader } from "@/components/dashboard/availability-card-header";
 import { useContext } from "react";
@@ -15,6 +16,7 @@ function meterClass(label: string) {
 }
 
 function Reading({ label, metric, stale, now, title, currentOnly = false }: { label: string; metric?: Metric; stale: boolean; now: number; title?: string; currentOnly?: boolean }) {
+  title ??= metric?.memoryBasis ? memoryDescription(metric) : undefined;
   const valid = currentMetric(metric, stale, now) && (!currentOnly || metric?.unit === "percent");
   return <span className="availability-reading" data-usage-percent={currentOnly || metric?.unit === "percent" || undefined} title={title ? `${title}${valid ? "" : " · Sem leitura atual"}` : undefined}><span>{label}<strong>{currentOnly && !valid ? "—" : metricValue(metric)}</strong></span><span className={meterClass(label)} aria-hidden="true"><i style={{ width: valid && metric?.unit === "percent" ? Math.max(0, Math.min(100, metric.value!)) + "%" : "0%" }} /></span></span>;
 }

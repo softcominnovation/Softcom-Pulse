@@ -21,14 +21,14 @@ export async function recordAgentUsage(input: { targets: NotificationTarget[]; c
       const limit = settings.thresholds[kind];
       if (limit === null) continue;
       const { metric, operands } = host ? usageMetric(host, settings, kind) : { metric: undefined, operands: [] };
-      const valid = !!host && !suppressed && !!metric && metric.quality === "fresh" && metric.unit === "percent" && metric.value !== null && !!metric.validUntil && Date.parse(metric.validUntil) > input.checkedAt;
+      const valid = (kind !== "memory" || metric?.memoryBasis === "available") && !!host && !suppressed && !!metric && metric.quality === "fresh" && metric.unit === "percent" && metric.value !== null && !!metric.validUntil && Date.parse(metric.validUntil) > input.checkedAt;
       const sampleAt = operands.length ? Math.max(...operands.map(m => Date.parse(m.sampleObservedAt ?? m.observedAt ?? "") || 0)) : 0;
       observations.push({ key: `metric:${kind}`, family: "metrics", source: "zabbix", eventType: "usage", messageCode: `usage_${kind}`,
         observation: { epoch: target.epoch, fingerprint: `metric:${kind}:${sampleAt}`, checkedAt: input.checkedAt, observedAt: sampleAt,
           validUntil: metric?.validUntil ? Date.parse(metric.validUntil) : 0, state: suppressed ? "suppressed" : "unknown", severity: "warning", sourceSeverity: null, confirmation: "explicit" },
-        usage: { metric: kind, limit, token: JSON.stringify(operands.map(m => [m.sampleObservedAt ?? m.observedAt, m.value])), sampleAt,
+        usage: { definition: kind === "memory" ? "memory-available-v1" : undefined, metric: kind, limit, token: JSON.stringify(operands.map(m => [m.sampleObservedAt ?? m.observedAt, m.value])), sampleAt,
           validUntil: metric?.validUntil ? Date.parse(metric.validUntil) : 0, value: valid ? metric!.value : null, rule: usageRule(settings, kind), scopeRevision: input.scopeRevision },
-        metricContext: valid ? { metric: kind, valuePercent: metric!.value!, thresholdPercent: limit, recoveryPercent: recoveryLimit(limit), source: "agent", observedAt: metric!.observedAt!, coverage: kind === "disk" ? `Volumes monitorados · ${settings.capacity.filesystemKeys.length}` : "Agent" } : undefined,
+        metricContext: valid ? { metric: kind, valuePercent: metric!.value!, thresholdPercent: limit, recoveryPercent: recoveryLimit(limit), source: "agent", observedAt: metric!.observedAt!, coverage: kind === "disk" ? `Volumes monitorados · ${settings.capacity.filesystemKeys.length}` : kind === "memory" ? "Agent · memória disponível" : "Agent" } : undefined,
       });
     }
     if (observations.length) await safelyRecordNotifications(target, observations, [], signal);

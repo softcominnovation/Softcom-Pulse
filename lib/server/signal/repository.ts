@@ -2,6 +2,7 @@ import { withAgentCards } from "../monitoring/agent-presentation.ts";
 import { resolveCardCpuRam } from "../../monitoring/card-metrics.ts";
 import { freshness } from "../monitoring/inventory.ts";
 import "server-only";
+import { vmMemoryMetrics } from "../../monitoring/vm-memory.ts";
 import { Prisma } from "../../../generated/prisma/client.ts";
 import { ZodError } from "zod";
 import { z } from "zod";
@@ -125,10 +126,12 @@ async function resolveInventory(links: LinkRow[]) {
         name: vm.displayName ?? vm.name,
         availability: vm.state,
         cpuUsagePercent: preferred.cpuUsagePercent?.value ?? null,
-        memoryUsagePercent: preferred.memoryUsagePercent?.value ?? null,
+        memoryUsagePercent: vmMemoryMetrics(vm).memoryUsagePercent?.value ?? null,
       });
     } else {
       const preferred = resolveCardCpuRam(host, hosts, host.agentCard?.metricsSource ?? "hypervisor").metrics;
+      const linkedVms = hosts.flatMap(parent => parent.vms).filter(vm => vm.linuxHostKey === host.hostKey);
+      const memory = linkedVms.length === 1 ? vmMemoryMetrics(linkedVms[0]) : preferred;
       const disk = host.agentCard?.capacity.usagePercent;
       map.set(link.id, {
         agentHostKey: host.role === "linux" ? host.hostKey : null, cardMetrics: host.agentCard?.cardMetrics,
@@ -137,7 +140,7 @@ async function resolveInventory(links: LinkRow[]) {
         name: host.displayName ?? host.name,
         availability: host.availability,
         cpuUsagePercent: preferred.cpuUsagePercent?.value ?? null,
-        memoryUsagePercent: preferred.memoryUsagePercent?.value ?? null,
+        memoryUsagePercent: memory.memoryUsagePercent?.value ?? null,
       });
     }
   }

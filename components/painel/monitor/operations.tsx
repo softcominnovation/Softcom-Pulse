@@ -4,11 +4,10 @@ import type { OpenSpec } from "@/lib/painel/rows";
 import { panelServiceRows, type PanelServiceRow, type ServiceReading } from "@/lib/painel/service-list";
 import type { PainelInput, PainelView } from "@/lib/painel/view";
 import { Icon } from "./icons";
-import { Rel, Strip, Tag } from "./parts";
+import { FlowTabs } from "./flow-tabs";
 import "./operations.css";
 
 type OpenDetail = (spec: OpenSpec, focusKey: string) => void;
-const queueLabels = { outbox: "Saída", inbox: "Entrada", dead: "Dead letter" };
 
 function Usage({ reading, kind }: { reading: ServiceReading; kind: "disk" | "cpu" | "ram" }) {
   if (reading.text === "—") return <><span aria-hidden="true">—</span><span className="sr-only">Sem leitura</span></>;
@@ -43,14 +42,13 @@ function ServiceTable({ services, held, heading, onOpen }: { services: PanelServ
   </div>;
 }
 
-export function Operations({ view, input, held, onOpen }: {
-  view: PainelView; input: PainelInput; held: boolean; onOpen: OpenDetail;
+export function Operations({ view, input, held, active, onOpen }: {
+  view: PainelView; input: PainelInput; held: boolean; active: boolean; onOpen: OpenDetail;
 }) {
-  const servicesId = useId(), signalId = useId();
+  const servicesId = useId();
   const result = input.result;
   const stale = !!result?.stale || view.freshness.tooOld;
   const services = useMemo(() => result ? panelServiceRows(result.data, stale, view.nowMs) : [], [result, stale, view.nowMs]);
-  const signal = view.signal;
   const pending = view.mode === "loading";
   const unavailable = !result && !pending;
   const emptyMessage = pending ? "Carregando leituras…" : unavailable ? "Não foi possível obter a leitura." : null;
@@ -65,24 +63,6 @@ export function Operations({ view, input, held, onOpen }: {
       {services.length ? <ServiceTable services={services} held={held} heading={servicesId} onOpen={onOpen} />
         : <p className="mon-op-empty">{emptyMessage ?? "Nenhum serviço selecionado para exibição."}</p>}
     </section>
-    <section className="mon-op-panel" aria-labelledby={signalId}>
-      <header className="mon-op-heading">
-        <Icon name="exchange" /><h2 id={signalId}>Signal · fluxo de processamento</h2>
-        {signal.available && <button className="mon-op-details" type="button" data-key="signal-flow-details"
-          aria-label="Ver detalhes do fluxo do Signal" aria-haspopup="dialog" onClick={() => onOpen({ kind: "signal" }, "signal-flow-details")}><Icon name="chevR" /></button>}
-      </header>
-      {signal.available ? <div className="mon-flow-body">
-        <div className="mon-flow-target">
-          <strong>{signal.name}</strong>
-          <Tag tone={held ? "unknown" : signal.stateTone}>{held ? "Última leitura mantida" : signal.label}</Tag>
-        </div>
-        <dl className="mon-flow-uptime"><dt>Uptime</dt><dd>{signal.uptime}</dd></dl>
-        <Strip slots={signal.strip} origin="signal" big />
-        <p className="mon-flow-caption"><span>Últimos {signal.strip.length} ciclos</span>{signal.checkedAt && <span>Leitura <Rel iso={signal.checkedAt} /></span>}</p>
-        {signal.queues.length > 0 && <dl className="mon-flow-queues">{signal.queues.map(queue =>
-          <div key={queue.id}><dt>{queueLabels[queue.id]}</dt><dd>{queue.valueText}</dd></div>
-        )}</dl>}
-      </div> : <p className="mon-op-empty">{emptyMessage ?? "Fluxo do Signal sem dados."}</p>}
-    </section>
+    <FlowTabs view={view} probes={result?.data.externalServices ?? []} active={active} held={held} emptyMessage={emptyMessage} onOpen={onOpen} />
   </div>;
 }

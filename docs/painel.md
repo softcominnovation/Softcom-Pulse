@@ -6,10 +6,10 @@ Acesse `/painel` com a sessão corporativa. O login retorna à aba escolhida. No
 
 O módulo consulta `GET /api/dashboard/overview?view=painel` no ritmo de `refreshAfterMs`, enquanto a página está visível. Essa visão autenticada usa a primeira tela habilitada e inclui disponibilidade e fluxo do Signal mesmo quando esses blocos estão ausentes da tela principal. O monitoramento segue montado ao trocar de aba, para manter seu indicador atualizado.
 
-A primeira tela traz duas seções logo abaixo do resumo e das áreas monitoradas.
+A primeira tela traz as seguintes seções logo abaixo do resumo e das áreas monitoradas.
 
 - **Disponibilidade de serviços** mostra nome, tipo, disco, CPU e RAM na ordem dos blocos de disponibilidade. Itens presentes em mais de um bloco aparecem uma vez. As porcentagens têm barras de uso. Medições em bytes conservam a unidade de origem. Toque no nome para abrir os detalhes. Sondas e alvos Signal exibem o estado do serviço e um traço nas métricas de infraestrutura. Nos recursos Zabbix, a lista respeita as métricas habilitadas e a fonte de CPU e RAM escolhida para cada serviço.
-- **Signal · fluxo de processamento** destaca o uptime do alvo e a faixa dos últimos 40 ciclos. A seta abre os detalhes. Em telas estreitas, o fluxo fica logo abaixo da lista.
+- **Signal e aplicações em destaque** compartilham um cartão ao lado da disponibilidade de serviços. A primeira aba mostra o fluxo do Signal. As seguintes mostram, na ordem do cadastro, as aplicações marcadas com “Destacar no dashboard”. Cada aba fica em destaque por 5 segundos, com estado, uptime e os últimos 40 ciclos. Toque no nome para escolher uma aba, no controle de pausa para mantê-la na tela ou na seta para abrir os detalhes. Em telas estreitas, o cartão fica abaixo da lista.
 
 - **Veredito:** o tom pior vence; a frase mostra as contagens de "críticos" e "em atenção". O verde ("Tudo certo") existe só aqui: o dashboard principal não pinta verde.
 - **Dado velho nunca é verde.** Com o Zabbix velho (`stale`) ou com o poll falhando, o painel mantém a última leitura e mostra o estado como "não confirmado" (tracejado e cinza). O frescor mostra a idade de cada origem.

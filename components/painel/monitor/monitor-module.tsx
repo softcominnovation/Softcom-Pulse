@@ -194,7 +194,7 @@ export function MonitorModule({ active, onStatus }: { active: boolean; onStatus?
           <Hero view={view} input={input} rows={rowList} secondsLeft={secondsLeft} flash={meta.flash} onOpenFresh={() => openSheet({ kind: "fresh" }, "fresh")} />
           <AreasStrip view={view} input={input} list={areaList} held={held} heldAt={lastGood} chip={chip} columns={columns}
             d={d} now={now} animate={animatePanel} onToggle={toggleChip} onOpen={openSheet} onAnimated={panelAnimated} />
-          <Operations view={view} input={input} held={held} onOpen={openSheet} />
+          <Operations view={view} input={input} held={held} active={active && !sheetOpen} onOpen={openSheet} />
           <Issues view={view} rows={rowList} reasonsCount={reasonsCount} held={held} heldAt={lastGood} onOpen={openSheet} />
           <p className="mon-foot">Monitoramento · overview do Pulse · nova consulta a cada {Math.round(view.freshness.refreshAfterMs / 1000)} s enquanto a tela está visível.</p>
         </div>

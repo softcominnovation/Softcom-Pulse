@@ -1,3 +1,5 @@
+import { memoryHistorySource } from "../zabbix/memory-history.ts";
+import { projectVmMemory, projectHostMemory, resolveMemory } from "../../monitoring/vm-memory.ts";
 import { withAgentCards } from "./agent-presentation.ts";
 import "server-only";
 import { withProblemOrigins } from "../../monitoring/problems.ts";
@@ -17,7 +19,7 @@ import { getPresentation, getResource, listResources } from "../config/repositor
 import { readSnapshotBatch, readResult, snapshotData, snapshotKeys } from "../cache/snapshots.ts";
 
 import { freshness, readInventory } from "./inventory.ts";
-import { sourceBindingsSchema, sourceKey } from "../zabbix/bindings.ts";
+import { sourceBindingsSchema } from "../zabbix/bindings.ts";
 import { queryHistory } from "../zabbix/history.ts";
 import { isVmTemplate, operationalHost, operationalProblems } from "./virtual-machines.ts";
 import { readDisplayNames } from "./display-names.ts";
@@ -37,7 +39,11 @@ export function linkedMachineName(hostKey: string, hosts: Host[]) {
 }
 export function configuredResource(config: ResourceConfig, inventory: { hosts: Host[]; containers: Container[] }): ConfiguredResource {
   const resolution = resolveResource(config, inventory);
-  return { id: config.id, config, resolved: resolution.resolved, resolution: resolution.resolution, resource: resolution.target, metrics: resolution.target?.metrics ?? {} };
+  const target = resolution.target;
+  const host = target && !("reference" in target) && target.role === "linux" ? target : null;
+  const links = host ? inventory.hosts.flatMap(h => h.vms).filter(vm => vm.linuxHostKey === host.hostKey) : [];
+  const metrics = host ? { ...host.metrics, ...resolveMemory(host.metrics, links.length === 1 ? links[0].metrics : undefined, hostMetricsPreference(config.presentation)) } : target?.metrics ?? {};
+  return { id: config.id, config, resolved: resolution.resolved, resolution: resolution.resolution, resource: target, metrics };
 }
 export function cardResource(resource: ConfiguredResource, hosts: Host[] = []): ConfiguredResource {
   const p = resource.config.presentation;
@@ -83,7 +89,7 @@ export async function readHost(hostKey: string) {
   if (!host) throw new BffError(404, "host_not_found");
   const names = await readDisplayNames(hosts);
   const enriched = (await withAgentCards(hosts)).find(item => item.hostKey === hostKey) ?? host;
-  return { ...readResult(names.host(freshness(operationalHost({ ...host, agentCard: enriched.agentCard }), readResult(null, batch, [key, snapshotKeys.hosts]).stale)), batch, [key, snapshotKeys.hosts]), presentationStatus: names.status };
+  return { ...readResult(names.host(freshness(operationalHost({ ...host, vms: enriched.vms, agentCard: enriched.agentCard }), readResult(null, batch, [key, snapshotKeys.hosts]).stale)), batch, [key, snapshotKeys.hosts]), presentationStatus: names.status };
 }
 export async function readContainers(hostKey?: string) {
   const { hosts, containers, batch, keys } = await readInventory(hostKey ? [hostKey] : "all");
@@ -135,7 +141,8 @@ export async function readOverview(screenId?: string, view?: "painel") {
     summary: emptySummary(), asgardSummary: { host: null, vms: [] },
   }), readResult(null, current.batch, current.keys).stale);
   const names = await readDisplayNames(current.hosts, current.containers, allConfigs);
-  const named = { ...current, hosts: current.hosts.map(names.host), containers: current.containers.map(names.container) };
+  const memoryPreferences = Object.fromEntries(allConfigs.filter(c => c.enabled && c.resourceType === "host").map(c => [c.zabbixHostKey, hostMetricsPreference(c.presentation)]));
+  const named = { ...current, hosts: projectHostMemory(current.hosts, memoryPreferences).map(names.host), containers: current.containers.map(names.container) };
   const resources = configs.map(config => ({ ...cardResource(configuredResource(config, named), named.hosts), linkedVmName: linkedMachineName(config.zabbixHostKey, named.hosts) }));
   const highlightedResources = resources.filter(resource => resource.config.dashboardEnabled);
   const hostMetricsSources = Object.fromEntries(allConfigs
@@ -143,7 +150,7 @@ export async function readOverview(screenId?: string, view?: "painel") {
     .map(config => [config.zabbixHostKey, hostMetricsPreference(config.presentation)]));
   const allProblems = await applyProblemVisibility(withProblemOrigins(operationalProblems(snapshotData(current.batch, snapshotKeys.problems, z.array(problemSchema), []), current.hosts).map(names.problem), named.hosts, named.containers));
   const problems = allProblems.filter(problem => !problem.hiddenFromDashboard);
-  base.asgardSummary = { host: base.asgardSummary.host ? names.host(operationalHost(base.asgardSummary.host)) : null, vms: base.asgardSummary.vms.filter(vm => !isVmTemplate(vm)).map(names.vm) };
+  base.asgardSummary = { host: base.asgardSummary.host ? names.host(operationalHost(base.asgardSummary.host)) : null, vms: base.asgardSummary.vms.filter(vm => !isVmTemplate(vm)).map(vm => names.vm(projectVmMemory(vm, current.hosts, memoryPreferences))) };
   if (visibleBlocks.some(block => block.type === "asgard_summary")) {
     const hostKey = base.asgardSummary.host?.hostKey ?? (await readScopeSettings().catch(() => null))?.asgardHostKey;
     const matches = allConfigs.filter(config => config.enabled && config.resourceType === "host" && config.zabbixHostKey === hostKey);
@@ -220,6 +227,7 @@ export async function readOverview(screenId?: string, view?: "painel") {
 }
 export async function readHistory(resource: History["resource"], window: History["window"] = "1h", signal?: AbortSignal) {
   let target = resource;
+  let memoryHosts: Host[] = [];
   let generation: string | null = null;
   let presentation: ResourceConfig["presentation"] | undefined;
   if (resource.type === "configured_resource") {
@@ -227,6 +235,7 @@ export async function readHistory(resource: History["resource"], window: History
     presentation = config.presentation;
     const inventory = await readInventory(config.resourceType === "docker_container" ? [config.zabbixHostKey] : [], [snapshotKeys.bindings]);
     generation = inventory.batch.generation;
+    memoryHosts = inventory.hosts;
     const resolution = resolveResource(config, inventory);
     if (!resolution.resolved || !resolution.target) return queryHistory(resource, window, undefined, { signal, stale: readResult(null, inventory.batch, inventory.keys).stale });
     target = { type: config.resourceType, hostKey: config.zabbixHostKey, reference: "reference" in resolution.target ? resolution.target.reference : null };
@@ -236,11 +245,23 @@ export async function readHistory(resource: History["resource"], window: History
   }
   const batch = await readSnapshotBatch([snapshotKeys.bindings]);
   if (generation && batch.generation !== generation) throw new BffError(503, "snapshot_inconsistent");
+  if (!memoryHosts.length) {
+    const inventory = await readInventory();
+    if (inventory.batch.generation !== batch.generation) throw new BffError(503, "snapshot_inconsistent");
+    memoryHosts = inventory.hosts;
+  }
   const bindings = snapshotData(batch, snapshotKeys.bindings, sourceBindingsSchema, {});
-  let source = bindings[sourceKey(target.type, target.hostKey, target.reference)];
+  const preferences = Object.fromEntries((await listResources()).filter(c => c.enabled && c.resourceType === "host").map(c => [c.zabbixHostKey, hostMetricsPreference(c.presentation)]));
+  if (presentation) preferences[target.hostKey] = hostMetricsPreference(presentation);
+  let source = memoryHistorySource(target, memoryHosts, preferences, bindings);
   if (source && presentation) {
     const p = presentation;
     source = { ...source, bindings: source.bindings.filter(binding => binding.kind === "numeric" ? visibleMetric(binding.key, p) : !!p.showHealthTimeline && !!p.showHealth && (binding.kind === "health" || p.showStatus)) };
   }
-  return queryHistory(resource, window, source, { signal, stale: readResult(null, batch, [snapshotKeys.bindings]).stale });
+  const result = await queryHistory(resource, window, source, { signal, stale: readResult(null, batch, [snapshotKeys.bindings]).stale });
+  if (source && "memoryHistoryMissing" in source && source.memoryHistoryMissing && (!presentation || presentation.showMemory)) {
+    result.data.series.push({ key: "memoryUsagePercent", unit: "percent", memoryBasis: "available", points: [] });
+    result.data.coverageLimited = true;
+  }
+  return result;
 }

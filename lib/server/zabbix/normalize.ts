@@ -1,9 +1,10 @@
+import { linuxMemory } from "./linux-memory.ts";
 import { uniqueSources } from "./unique-sources.ts";
 import "server-only";
 import { hostSchema, containerSchema, problemSchema, type Container, type Problem, type Summary, type VirtualMachine } from "../../monitoring/contracts.ts";
 import { tag, type Item, type ZabbixHost, type ZabbixProblem } from "./types.ts";
 import { keyParts, metric, observationContext, observedText, opaqueReference } from "./observations.ts";
-import { deriveRatio, mapMetrics, provisionedCpuMaster, stateBinding } from "./mapping.ts";
+import { mapMetrics, provisionedCpuMaster, stateBinding } from "./mapping.ts";
 import { sourceKey, type SourceBindings, type Binding } from "./bindings.ts";
 import { correlatedHost, type MonitoringScope } from "./scope.ts";
 
@@ -24,12 +25,12 @@ export function normalizeInventory(rawHosts: ZabbixHost[], items: Item[], asgard
     const node = nodeNames.includes(raw.host) ? raw.host : nodeNames.length === 1 ? nodeNames[0] : null;
     const hostItems = own.filter(i => hypervisor ? i.key_.startsWith("proxmox.node.") && keyParts(i.key_).args[0] === node && keyParts(i.key_).args.length === 1 : !/^(docker\.|proxmox\.|net.if\.|vfs.fs\.)/.test(i.key_));
     const mapped = mapMetrics(hostItems, context);
-    if (!hypervisor && !mapped.metrics.memoryUsedBytes) {
-      const total = mapped.metrics.memoryTotalBytes, availableItem = own.find(i => i.key_ === "vm.memory.size[available]" && i.units === "B");
-      const available = metric(availableItem, "bytes", context);
-      if (total) mapped.metrics.memoryUsedBytes = { sampleObservedAt: total.observedAt && available.observedAt ? [total.observedAt, available.observedAt].sort().at(-1)! : undefined, value: total.value !== null && available.value !== null && total.value >= available.value ? total.value - available.value : null, unit: "bytes", quality: total.quality === "fresh" && available.quality === "fresh" ? "fresh" : total.quality === "unsupported" || available.quality === "unsupported" ? "unsupported" : total.value === null || available.value === null ? "missing" : "stale", observedAt: total.observedAt && available.observedAt ? [total.observedAt, available.observedAt].sort()[0] : null, validUntil: total.validUntil && available.validUntil ? [total.validUntil, available.validUntil].sort()[0] : null };
+    if (!hypervisor) {
+      const ram = linuxMemory(hostItems, context);
+      for (const key of ["memoryUsedBytes", "memoryTotalBytes", "memoryUsagePercent"] as const) delete mapped.metrics[key];
+      Object.assign(mapped.metrics, ram.metrics);
+      mapped.bindings = [...mapped.bindings.filter(b => !b.key.startsWith("memory")), ...ram.bindings];
     }
-    deriveRatio(mapped.metrics, "memoryUsedBytes", "memoryTotalBytes", "memoryUsagePercent");
     const devices = (category: "filesystems" | "interfaces" | "storages") => {
       const selected = own.filter(i => category === "filesystems" ? /^vfs.fs.(dependent.size|size)\[/.test(i.key_) : category === "interfaces" ? /^net.if.(in|out)\[/.test(i.key_) : hypervisor && /^proxmox.node.(disk|maxdisk)\[/.test(i.key_) && keyParts(i.key_).args[0] === node);
       const groups = new Map<string, Item[]>();

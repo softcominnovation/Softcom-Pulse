@@ -41,7 +41,7 @@ export async function readAgentMonitoring(hostKey: string) {
     bindingValid: !settings || agentBindingValid(hostKey, settings, inventory.hosts),
     settings: settings ?? (binding ? { schemaVersion: 1 as const, vmBinding: binding, capacity: { filesystemKeys: [], independentVolumesConfirmed: false }, thresholds: { cpu: null, memory: null, disk: null } } : null),
     cardMetrics: cardMetricsSchema.safeParse(presentation.cardMetrics ?? legacyCardMetrics(presentation)).data,
-    metricsSource: presentation.metricsSource,
+    metricsSource: presentation.metricsSource ?? "auto",
     critical: current?.critical ?? false, monitoringEnabled: current?.enabled ?? true, notificationEnabled: effective.enabled, soundEnabled: !!effective.sound,
     volumes: host?.filesystems ?? [], capacity: host ? agentCapacity(host, settings) : null, metrics: host?.metrics ?? {},
   };
@@ -88,6 +88,6 @@ function demoAgentMonitoring(hostKey: string, input?: z.infer<typeof agentMonito
   if (input && (JSON.stringify(input.vmBinding) !== JSON.stringify(vmBinding) || input.capacity.filesystemKeys.some(key => !volumes.some(fs => fs.key === key)))) throw new BffError(409, "agent_context_changed");
   if (input?.cardMetrics?.includes("disk") && !settings.capacity.filesystemKeys.length) throw new BffError(400, "capacity_required");
   return { demo: true, name: vm.displayName ?? vm.name, hostKey, resourceId: null, revision: input ? input.expectedRevision+1 : 0, eligible: true, stale: false, currentVmBinding: vmBinding, bindingValid: true, settings,
-    cardMetrics: input?.cardMetrics, metricsSource: input?.metricsSource ?? "hypervisor", critical: input?.critical ?? false, monitoringEnabled: true, notificationEnabled: false, soundEnabled: false,
+    cardMetrics: input?.cardMetrics, metricsSource: input?.metricsSource ?? "auto", critical: input?.critical ?? false, monitoringEnabled: true, notificationEnabled: false, soundEnabled: false,
     volumes, metrics: Object.fromEntries(Object.entries(host.metrics).map(([key,m]) => [key, { ...m, validUntil: new Date(Date.now()+300000).toISOString() }])), capacity: agentCapacity({ ...host, filesystems: volumes }, settings) };
 }

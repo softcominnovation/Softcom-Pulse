@@ -1,5 +1,6 @@
 "use client";
 
+import { memoryDescription } from "@/lib/monitoring/vm-memory";
 import { createContext, useContext } from "react";
 import type { Metric } from "@/lib/monitoring/contracts";
 import { isOld, metricValue, qualityText, timestamp } from "@/lib/dashboard/format";
@@ -8,7 +9,7 @@ export const EvidenceTimeContext = createContext(0);
 export function MetricValue({ metric, stale = false, series = "cpu", compact = false, meter = true }: { metric?: Metric; stale?: boolean; series?: "cpu" | "memory" | "disk"; compact?: boolean; meter?: boolean }) {
   const now = useContext(EvidenceTimeContext);
   const old = isOld(metric, stale, now), valid = metric?.value != null && metric.quality === "fresh" && !old;
-  return <div className={`metric-value ${old ? "metric-old" : ""}`} title={compact ? `${qualityText(metric, stale, now)} · ${timestamp(metric?.observedAt)}` : undefined}>
+  return <div className={`metric-value ${old ? "metric-old" : ""}`} title={metric?.memoryBasis ? `${memoryDescription(metric)} · ${qualityText(metric, stale, now)} · ${timestamp(metric.observedAt)}` : compact ? `${qualityText(metric, stale, now)} · ${timestamp(metric?.observedAt)}` : undefined}>
     <strong>{metricValue(metric)}</strong>
     {meter && valid && metric.unit === "percent" && <svg className={`metric-meter series-${series}`} viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true"><rect width="100" height="4" rx="2" className="meter-track" /><rect width={Math.max(0, Math.min(100, metric.value!))} height="4" rx="2" className="meter-value" /></svg>}
     {(!valid || !compact) && <small>{qualityText(metric, stale, now)}</small>}

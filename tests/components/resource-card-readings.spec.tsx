@@ -1,6 +1,22 @@
 import { test, expect } from "@playwright/experimental-ct-react";
 import { ResourceCardReadingsFixture } from "../fixtures/resource-card-readings";
 
+test("availability-based RAM changes only the reading, preserving both card sizes and CPU", async ({ mount }) => {
+  for (const size of ["compact", "expanded"] as const) {
+    const component = await mount(<ResourceCardReadingsFixture size={size} pair={["cpu", "memory", "disk"]} width={260} />);
+    const card = component.locator(".availability-card");
+    await expect(card.locator(".availability-reading").nth(2)).toContainText("RAM40%");
+    const before = await card.boundingBox();
+    await component.update(<ResourceCardReadingsFixture size={size} pair={["cpu", "memory", "disk"]} width={260} availableMemory />);
+    await expect(card.locator(".availability-reading").nth(2)).toContainText("RAM29,9%");
+    await expect(card.locator(".availability-reading").nth(2)).toHaveAttribute("title", /memória disponível/);
+    await expect(card.locator(".availability-reading").nth(1)).toContainText("CPU12,9%");
+    expect(await card.boundingBox()).toEqual(before);
+    expect(await card.evaluate(node => node.scrollHeight <= node.clientHeight + 1)).toBe(true);
+    await component.unmount();
+  }
+});
+
 test("resource trio respects both panel sizes with full-width disk above CPU/RAM", async ({ mount }) => {
   for (const size of ["compact", "expanded"] as const) for (const scale of [100, 125]) for (const mode of ["selected", "missing", "zero", "ram-bytes"] as const) {
     const component = await mount(<ResourceCardReadingsFixture pair={["cpu", "memory", "disk"]} size={size} mode={mode} scale={scale} width={size === "expanded" ? 260 * scale / 100 : 230} />);

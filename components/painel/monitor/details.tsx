@@ -1,4 +1,5 @@
 "use client";
+import { vmMemoryMetrics } from "@/lib/monitoring/vm-memory";
 
 import type { ReactNode } from "react";
 import type { Metric } from "@/lib/monitoring/contracts";
@@ -186,7 +187,7 @@ export function VmBlock({ input, vmKey, d, now }: { input: PainelInput; vmKey: s
     </dl>
     <div className="mon-tiles two">
       <Tile label="CPU da VM" kind="cpu" metric={vmMetric(vm.metrics.cpuUsagePercent, stale, now)} />
-      <Tile label="RAM da VM" kind="ram" metric={vmMetric(vm.metrics.memoryUsagePercent, stale, now)} />
+      <Tile label="RAM da VM" kind="ram" metric={vmMetric(vmMemoryMetrics(vm).memoryUsagePercent, stale, now)} />
     </div>
   </>;
 }

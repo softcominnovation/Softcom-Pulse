@@ -1,8 +1,10 @@
+import { memoryBasisSchema } from "../../monitoring/contracts.ts";
 import "server-only";
 import { z } from "zod";
 import { metricSchema } from "../../monitoring/contracts.ts";
 
 export const bindingSchema = z.object({
+  memoryBasis: memoryBasisSchema.optional(),
   key: z.string().max(512), itemid: z.string().regex(/^\d+$/), valueType: z.enum(["0", "1", "3", "4"]),
   unit: metricSchema.shape.unit, scale: z.number().finite(), offset: z.number().finite(),
   kind: z.enum(["numeric", "health", "status"]), maxGapSeconds: z.number().positive(),

@@ -5,12 +5,14 @@ import type { BlockType } from "../config/presentation.ts";
 import type { StorageView } from "../storage/contracts.ts";
 
 export const isoSchema = z.iso.datetime({ offset: true });
+export const memoryBasisSchema = z.enum(["available", "nonfree", "hypervisor", "legacy"]);
 const name = z.string().min(1).max(512);
 const opaqueId = z.string().min(1).max(256);
 export const metricSchema = z.object({
   value: z.number().finite().nullable(), unit: z.enum(["percent", "bytes", "bytes/s", "bits/s", "seconds", "count"]),
   observedAt: isoSchema.nullable(), quality: z.enum(["fresh", "stale", "missing", "unsupported"]),
   sampleObservedAt: isoSchema.optional(), validUntil: isoSchema.nullable().optional(),
+  memoryBasis: memoryBasisSchema.optional(),
 }).refine(metric => metric.value === null || (metric.observedAt !== null && ["fresh", "stale"].includes(metric.quality)));
 export const metricsSchema = z.object({
   cpuUsagePercent: metricSchema.optional(), provisionedCpuCount: metricSchema.optional(), osCpuCount: metricSchema.optional(), memoryUsedBytes: metricSchema.optional(), memoryTotalBytes: metricSchema.optional(),
@@ -18,6 +20,7 @@ export const metricsSchema = z.object({
   diskUsagePercent: metricSchema.optional(), diskReadBytesPerSecond: metricSchema.optional(), diskWriteBytesPerSecond: metricSchema.optional(),
   networkReceiveBitsPerSecond: metricSchema.optional(), networkTransmitBitsPerSecond: metricSchema.optional(), uptimeSeconds: metricSchema.optional(),
   restartCount: metricSchema.optional(),
+  memoryAvailableBytes: metricSchema.optional(), memoryNonFreeBytes: metricSchema.optional(), memoryNonFreePercent: metricSchema.optional(),
 });
 const evidenceSchema = z.object({ source: z.literal("zabbix"), observedAt: isoSchema.nullable(), basis: z.enum(["item", "discovery", "configuration", "unknown"]), validUntil: isoSchema.nullable().optional() });
 const observedAvailability = z.enum(["reachable", "unreachable", "unknown"]);
@@ -29,6 +32,7 @@ export const vmSchema = z.object({
   ...presentationFields,
   vmKey: opaqueId, vmId: z.string().max(64).nullable(), name, parentHostKey: hostKeySchema,
   state: z.enum(["running", "stopped", "paused", "unknown"]), metrics: metricsSchema,
+  displayMemory: metricsSchema.pick({ memoryUsagePercent: true, memoryUsedBytes: true, memoryTotalBytes: true }).optional(),
   linuxHostKey: hostKeySchema.nullable(), evidence: evidenceSchema,
 });
 const deviceSchema = z.object({ key: opaqueId, name, filesystemType: z.string().nullable().optional(), metrics: metricsSchema });
@@ -82,7 +86,7 @@ export const overviewSnapshotSchema = z.object({ summary: summarySchema, asgardS
 export const historySchema = z.object({
   resource: resourceReferenceSchema, window: historyRangeSchema, source: z.enum(["history", "trends"]),
   technicalReference: opaqueId.optional(), coverageLimited: z.boolean().optional(),
-  series: z.array(z.object({ key: name, unit: metricSchema.shape.unit, aggregation: z.enum(["last_min_max", "hourly_average"]).optional(),
+  series: z.array(z.object({ memoryBasis: memoryBasisSchema.optional(), key: name, unit: metricSchema.shape.unit, aggregation: z.enum(["last_min_max", "hourly_average"]).optional(),
     points: z.array(z.object({ timestamp: isoSchema, value: z.number().finite().nullable(), min: z.number().finite().nullable().optional(), max: z.number().finite().nullable().optional() })).max(1000) })),
   states: z.array(z.object({ key: z.enum(["health", "status"]), aggregation: z.literal("worst_state"), coverageLimited: z.boolean(),
     segments: z.array(z.object({ from: isoSchema, to: isoSchema, state: name, observedAt: isoSchema.nullable() })).max(1000) })).optional(),

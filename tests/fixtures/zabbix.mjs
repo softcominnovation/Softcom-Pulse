@@ -70,7 +70,11 @@ export function zabbixFixture(now = Date.now()) {
     calls.push({ method, params });
     if (method === "apiinfo.version") return "7.0.31";
     if (method === "host.get") return hosts.filter(h => !params.filter?.host || params.filter.host.includes(h.host));
-    if (method === "item.get") return items.filter(i => params.itemids ? params.itemids.includes(i.itemid) : params.hostids.includes(i.hostid)).map(i => Object.fromEntries(Object.entries(i).filter(([k]) => params.output.includes(k) || ["tags", "preprocessing", "valuemap", "itemDiscovery"].includes(k))));
+    if (method === "item.get") {
+      const ids = new Set(params.itemids ?? params.hostids);
+      return items.filter(i => ids.has(params.itemids ? i.itemid : i.hostid)).slice(0, params.limit)
+        .map(i => Object.fromEntries(Object.entries(i).filter(([k]) => params.output.includes(k) || ["tags", "preprocessing", "valuemap", "itemDiscovery"].includes(k))));
+    }
     if (method === "problem.get") return problems;
     if (method === "trigger.get") return triggers;
     if (method === "history.get") return params.itemids.map(itemid => ({ itemid, clock: String(Math.max(params.time_from, Math.floor(now / 1000) - 30)), ns: "0", value: items.find(i => i.itemid === itemid)?.lastvalue ?? "1" }));

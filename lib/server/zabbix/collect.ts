@@ -8,7 +8,8 @@ import { z } from "zod";
 import { listResources } from "../config/repository.ts";
 import { readScopeSettings, selectScope, assertHypervisor, ensureBootstrapMonitoringScope } from "./scope.ts";
 import { zabbixCall } from "./client.ts";
-import { itemSchema, zabbixHostSchema, zabbixProblemSchema, type Rpc } from "./types.ts";
+import { zabbixHostSchema, zabbixProblemSchema, type Rpc } from "./types.ts";
+import { readItemMetadata, readItemValues } from "./item-inventory.ts";
 import { needsValue } from "./mapping.ts";
 import { normalizeInventory, normalizeProblems, summarize, type Trigger } from "./normalize.ts";
 import { sourceBindingsSchema } from "./bindings.ts";
@@ -23,7 +24,6 @@ import { storageSnapshotSchema, type StorageSnapshot } from "../../storage/contr
 import { getPrisma } from "../prisma.ts";
 
 const hostOutput = ["hostid", "host", "name", "status"];
-const itemOutput = ["itemid", "hostid", "name", "key_", "type", "value_type", "units", "delay", "status", "state", "lastclock", "master_itemid"];
 const triggerSchema = z.object({
   triggerid: z.string(),
   status: z.string(),
@@ -67,15 +67,12 @@ export async function collectSnapshots(options: {
   }, signal));
   if (rawHosts.length > 500) throw new BffError(503, "monitoring_scope_too_large");
   const scope = selectScope(rawHosts, settings), hostids = scope.hosts.map(h => h.hostid);
-  const metadata = z.array(itemSchema).parse(await rpc("item.get", { hostids, output: itemOutput, selectTags: ["tag", "value"], selectPreprocessing: ["type", "params"], selectValueMap: "extend", selectItemDiscovery: ["status"], limit: 20001 }, signal));
-  if (metadata.length > 20000) throw new BffError(503, "monitoring_inventory_too_large");
+  const metadata = await readItemMetadata(rpc, hostids, signal);
   assertHypervisor(metadata, scope.hosts.find(h => h.host === scope.asgardHostKey)!.hostid);
   const storageHostIds = new Set(rawHosts.filter(isStorageHost).map(host => host.hostid));
   const selected = metadata.filter(item => needsValue(item) || storageHostIds.has(item.hostid) && needsStorageValue(item));
-  const values = z.array(z.object({ itemid: z.string(), lastvalue: z.string(), lastclock: z.string(), state: z.string() })).parse(await rpc("item.get", { itemids: selected.map(i => i.itemid), output: ["itemid", "lastvalue", "lastclock", "state"], limit: 20001 }, signal));
-  if (values.length !== selected.length) throw new BffError(503, "zabbix_cycle_incomplete");
+  const values = await readItemValues(rpc, selected.map(item => item.itemid), signal);
   const byId = new Map(values.map(i => [i.itemid, i]));
-  if (selected.some(i => !byId.has(i.itemid))) throw new BffError(503, "zabbix_cycle_incomplete");
   const items = metadata.map(item => ({ ...item, ...byId.get(item.itemid) }));
   const inventory = normalizeInventory(scope.hosts, items, scope.asgardHostKey, scope.vmLinks, options.now);
   const rawProblems = z.array(zabbixProblemSchema).parse(await rpc("problem.get", { hostids, source: 0, object: 0, recent: false, output: ["eventid", "objectid", "name", "severity", "clock", "suppressed"], selectTags: ["tag", "value"], limit: 5001 }, signal));

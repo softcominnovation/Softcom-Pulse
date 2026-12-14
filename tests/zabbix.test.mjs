@@ -215,7 +215,7 @@ test("collection batches one trigger.get for many problems and skips it when pro
   assert.equal(empty.calls.filter(call => call.method === "trigger.get").length, 0);
 });
 
-test("collection uses a fixed number of batches, never fetches raw master values, and validates whole cycles", async () => {
+test("small collection uses two item requests, skips raw master values, and validates whole cycles", async () => {
   const f = zabbixFixture();
   const result = await collectSnapshots({ rpc: f.rpc, scope: f.scope, configs: [], now: f.now });
   assert.deepEqual(result.counts, { hosts: 2, vms: 2, containers: 1, problems: 1 });
@@ -226,6 +226,34 @@ test("collection uses a fixed number of batches, never fetches raw master values
   assert.ok(!JSON.stringify(result.entries).includes("DO_NOT_"));
   assert.ok(result.entries["pulse:source:bindings"]);
   await assert.rejects(collectSnapshots({ rpc: async (m, p) => m === "item.get" && p.itemids ? [] : f.rpc(m, p), scope: f.scope, configs: [] }), /incomplete/);
+});
+test("collection publishes an inventory above 20,000 items with bounded metadata and value requests", async () => {
+  const f = zabbixFixture();
+  const cpu = f.items.find(item => item.key_ === "system.cpu.util[,idle]");
+  f.items.unshift(...Array.from({ length: 20_100 }, (_, index) => ({
+    ...cpu,
+    itemid: String(100_000 + index),
+    key_: index < 2050 ? `system.cpu.util[${index},idle]` : `fixture.unused[${index}]`,
+  })));
+
+  const result = await collectSnapshots({ rpc: f.rpc, scope: f.scope, configs: [], now: f.now });
+  assert.deepEqual(result.counts, { hosts: 2, vms: 2, containers: 1, problems: 1 });
+  const linux = result.entries["pulse:inventory:hosts"].find(host => host.hostKey === "linux-a");
+  assert.equal(linux.metrics.cpuUsagePercent.value, 25);
+  const requests = f.calls.filter(call => call.method === "item.get").map(call => call.params);
+  assert.ok(requests.some(params => params.hostids && params.output.length === 1 && params.output[0] === "itemid"));
+  assert.ok(requests.filter(params => params.itemids && params.output.includes("key_")).length > 1);
+  assert.ok(requests.filter(params => params.itemids && params.output.includes("lastvalue")).length > 1);
+  assert.ok(requests.filter(params => params.itemids).every(params => params.itemids.length <= 2000));
+  assert.ok(!JSON.stringify(result.entries).includes("DO_NOT_"));
+
+  await assert.rejects(collectSnapshots({
+    rpc: async (method, params) => {
+      const rows = await f.rpc(method, params);
+      return method === "item.get" && params.itemids && params.output.includes("key_") ? rows.slice(1) : rows;
+    },
+    scope: f.scope, configs: [], now: f.now,
+  }), /zabbix_cycle_incomplete/);
 });
 test("ready Agent outside scope is discovered; discovery failure does not drop the scope snapshot", async () => {
   const f = zabbixFixture();

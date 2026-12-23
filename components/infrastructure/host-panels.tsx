@@ -4,7 +4,7 @@ import { vmMemoryMetrics } from "@/lib/monitoring/vm-memory";
 import { displayName } from "@/lib/monitoring/display-names";
 
 import { PlaceLink } from "@/components/layout/place-link";
-import { useContext, useRef, useState, type CSSProperties } from "react";
+import { useContext, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Activity, HardDrive, Layers, Server } from "lucide-react";
 import type { Host, Metrics, VirtualMachine } from "@/lib/monitoring/contracts";
 import { mergeCardCpuRam, resolveCardCpuRam, type CardMetricsPreference } from "@/lib/monitoring/card-metrics";
@@ -41,9 +41,10 @@ export function VmStateSummary({ vms, stale }: { vms: VirtualMachine[]; stale: b
     <dl className="vm-state-counts">{([["running", "Em execução"], ["stopped", "Paradas"], ["paused", "Pausadas"], ["unknown", "Sem estado atual"]] as const).map(([state, label]) => <div key={state}><dt>{label}</dt><dd>{number(counts[state])}</dd></div>)}</dl>
   </section>;
 }
-export function DevicePanel({ title, devices, stale, network = false }: { title: string; devices: Host["storages"]; stale: boolean; network?: boolean }) {
-  return <section className="dashboard-panel device-panel"><div className="panel-heading"><HardDrive aria-hidden="true" /><h2>{title}</h2></div>
+export function DevicePanel({ title, devices, stale, network = false, action, children }: { title: string; devices: Host["storages"]; stale: boolean; network?: boolean; action?: ReactNode; children?: ReactNode }) {
+  return <section className="dashboard-panel device-panel"><div className={`panel-heading${action ? " flex-wrap" : ""}`}><HardDrive aria-hidden="true" /><h2>{title}</h2>{action}</div>
     {devices.length ? <div className="device-list">{devices.map(device => <article key={device.key}><h3>{device.name}</h3>{network ? <MetricList metrics={device.metrics} stale={stale} /> : <><div className="device-amount"><span>Uso</span><MetricValue metric={device.metrics.diskUsagePercent ?? device.metrics.diskUsedBytes} stale={stale} series="disk" compact /></div><dl className="device-capacity"><div><dt>Usado</dt><dd><MetricValue metric={device.metrics.diskUsedBytes} stale={stale} compact /></dd></div><div><dt>Total</dt><dd><MetricValue metric={device.metrics.diskTotalBytes} stale={stale} compact /></dd></div></dl><p className="device-time">Evidência: {timestamp((device.metrics.diskUsagePercent ?? device.metrics.diskUsedBytes ?? device.metrics.diskTotalBytes)?.observedAt)}</p></>}</article>)}</div> : <p className="panel-empty">Nenhuma informação disponível na coleta atual.</p>}
+    {children && <div className="device-list">{children}</div>}
     <p className="panel-foot">{network ? "Taxas por interface · não somadas entre interfaces." : "Capacidades apresentadas separadamente. Pools, discos virtuais e filesystems são medidas diferentes."}</p>
   </section>;
 }

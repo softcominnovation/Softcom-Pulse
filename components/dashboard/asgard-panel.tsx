@@ -9,6 +9,7 @@ import { number, timestamp } from "@/lib/dashboard/format";
 import { VmTable } from "@/components/infrastructure/host-panels";
 import { EvidenceTimeContext, MetricValue, Status } from "./metrics";
 import { ServiceTitle } from "./service-title";
+import { asgardCompactStorage } from "@/lib/monitoring/asgard-storage";
 
 function evidenceOld(vm: { evidence: VirtualMachine["evidence"] }, stale: boolean, now: number) {
   return stale || !vm.evidence.observedAt || !!vm.evidence.validUntil && Date.parse(vm.evidence.validUntil) < now;
@@ -31,7 +32,7 @@ export function AsgardPanel({ data, stale, detailed = false, options }: { data: 
           </div>
           <div className="storage-summary">
             {detailed && <h3><HardDrive aria-hidden="true" />Armazenamento</h3>}
-            {host.storages.length ? <div className="storage-grid" tabIndex={!detailed ? 0 : undefined} role="region" aria-label="Armazenamento do hipervisor">{host.storages.map(storage => <article key={storage.key}><h4>{storage.name}</h4><MetricValue metric={storage.metrics.diskUsagePercent ?? storage.metrics.diskUsedBytes} stale={stale} series="disk" compact={!detailed} />{detailed && <><p className="storage-capacity">Total</p><MetricValue metric={storage.metrics.diskTotalBytes} stale={stale} compact /></>}</article>)}</div> : <p className="storage-empty">Armazenamento não informado pela origem.</p>}
+            {host.storages.length ? <div className="storage-grid" tabIndex={!detailed ? 0 : undefined} role="region" aria-label="Armazenamento do hipervisor">{host.storages.map(storage => { const item = asgardCompactStorage(host, storage, stale, now); return <article key={storage.key}><h4 title={item.title} className={item.fixedLabel && !detailed ? "asgard-storage-label" : undefined}>{item.label}</h4><MetricValue metric={item.metric} stale={stale} series="disk" compact={!detailed} compactQuality={!item.effective} />{detailed && <><p className="storage-capacity">Total</p><MetricValue metric={storage.metrics.diskTotalBytes} stale={stale} compact /></>}</article>; })}</div> : <p className="storage-empty">Armazenamento não informado pela origem.</p>}
           </div>
         </div>
         <div className="asgard-machines">

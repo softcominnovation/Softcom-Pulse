@@ -28,20 +28,31 @@ const presentationFields = {
   displayName: name.optional(), presentationStatus: z.enum(["ready", "unavailable"]).optional(), nameConflict: z.boolean().optional(),
   resourceConfigurations: z.array(z.object({ id: z.uuid(), displayName: z.string().nullable(), enabled: z.boolean(), dashboardEnabled: z.boolean() })).optional(),
 };
+const provisionedDiskSchema = z.object({ pool: z.string(), volume: z.string(), bytes: z.number().finite().nonnegative() });
+const diskInventorySchema = z.object({ disks: z.array(provisionedDiskSchema), complete: z.boolean(), evidence: metricSchema, template: z.boolean().optional() });
+const asgardCapacitySchema = z.object({
+  usedBytes: metricSchema.optional(), totalBytes: metricSchema.optional(), usagePercent: metricSchema.optional(),
+  included: z.number().int().nonnegative(), excluded: z.number().int().nonnegative(), missing: z.number().int().nonnegative(),
+  complete: z.boolean(), estimated: z.boolean().optional(),
+});
 export const vmSchema = z.object({
   ...presentationFields,
   vmKey: opaqueId, vmId: z.string().max(64).nullable(), name, parentHostKey: hostKeySchema,
   state: z.enum(["running", "stopped", "paused", "unknown"]), metrics: metricsSchema,
   displayMemory: metricsSchema.pick({ memoryUsagePercent: true, memoryUsedBytes: true, memoryTotalBytes: true }).optional(),
+  diskInventory: diskInventorySchema.optional(),
   linuxHostKey: hostKeySchema.nullable(), evidence: evidenceSchema,
 });
 const deviceSchema = z.object({ key: opaqueId, name, filesystemType: z.string().nullable().optional(), metrics: metricsSchema });
+const asgardAgentStorageSourceSchema = z.object({ vmKey: opaqueId, hostKey: hostKeySchema, filesystems: z.array(deviceSchema) });
 const capacitySchema = z.object({ coverage: z.enum(["complete", "incomplete", "unconfigured"]), label: z.string(), filesystemKeys: z.array(z.string()), usedBytes: metricSchema.optional(), totalBytes: metricSchema.optional(), usagePercent: metricSchema.optional(), availableBytes: metricSchema.optional() });
 export const hostSchema = z.object({
   agentCard: z.object({ capacity: capacitySchema, cardMetrics: cardMetricsSchema.optional(), metricsSource: z.enum(["agent", "hypervisor", "auto"]) }).optional(),
   ...presentationFields,
   hostKey: hostKeySchema, name, role: z.enum(["hypervisor", "linux", "unknown"]), availability: observedAvailability,
   metrics: metricsSchema.extend({ cpuCount: metricSchema.optional() }), storages: z.array(deviceSchema), filesystems: z.array(deviceSchema), interfaces: z.array(deviceSchema),
+  asgardEffectiveStorage: asgardCapacitySchema.optional(), asgardProvisionedStorage: asgardCapacitySchema.optional(),
+  asgardAgentStorageSources: z.array(asgardAgentStorageSourceSchema).optional(),
   vms: z.array(vmSchema), evidence: evidenceSchema,
 }).transform(({ metrics, ...host }) => {
   const { cpuCount, ...explicit } = metrics;

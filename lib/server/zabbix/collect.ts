@@ -1,5 +1,10 @@
 import { recordAgentUsage } from "../notifications/agent-usage.ts";
 import { recordStorageUsage } from "../notifications/storage-usage.ts";
+import { recordAsgardStorageUsage } from "../notifications/asgard-storage-usage.ts";
+import { readAsgardStorageConfig } from "../config/asgard-storage.ts";
+import { defaultAsgardStorage, type AsgardStorageConfig } from "../../config/asgard-storage.ts";
+import { asgardPoolName, asgardStorageCapacity } from "../../monitoring/asgard-storage.ts";
+import { collectAsgardAgentStorage } from "./asgard-agent-storage.ts";
 import "server-only";
 import { captureNotificationTargets } from "../notifications/http.ts";
 import { recordZabbixNotifications } from "../notifications/zabbix.ts";
@@ -50,6 +55,7 @@ export async function collectSnapshots(options: {
   discover?: boolean;
   storageHostIds?: string[];
   previousStorage?: StorageSnapshot | null;
+  asgardStorage?: AsgardStorageConfig;
 } = {}) {
   const startedAt = Date.now();
   const notificationTargets = options.scope ? new Map() : await captureNotificationTargets();
@@ -75,6 +81,18 @@ export async function collectSnapshots(options: {
   const byId = new Map(values.map(i => [i.itemid, i]));
   const items = metadata.map(item => ({ ...item, ...byId.get(item.itemid) }));
   const inventory = normalizeInventory(scope.hosts, items, scope.asgardHostKey, scope.vmLinks, options.now);
+  const asgard = inventory.hosts.find(h => h.hostKey === scope.asgardHostKey)!;
+  const enabledHostKeys = new Set(scope.hosts.filter(host => host.status === "0").map(host => host.host));
+  const enabledHosts = inventory.hosts.filter(host => enabledHostKeys.has(host.hostKey));
+  const asgardConfig = options.asgardStorage ?? (options.scope ? defaultAsgardStorage() : await readAsgardStorageConfig(scope.asgardHostKey).catch(() => {
+    console.error(JSON.stringify({ event: "asgard_storage_configuration_unavailable" }));
+    return defaultAsgardStorage();
+  }));
+  const supplementalSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(Math.max(1, Math.min(4000, 19000 - (Date.now() - startedAt))))]);
+  const supplemental = asgard.storages.some(storage => storage.name === asgardPoolName) ? collectAsgardAgentStorage(rpc, asgard, enabledHosts, scope.vmLinks, options.now ?? Date.now(), supplementalSignal).catch(() => {
+    console.error(JSON.stringify({ event: "asgard_storage_agent_inventory_unavailable" }));
+    return undefined;
+  }) : Promise.resolve(undefined);
   const rawProblems = z.array(zabbixProblemSchema).parse(await rpc("problem.get", { hostids, source: 0, object: 0, recent: false, output: ["eventid", "objectid", "name", "severity", "clock", "suppressed"], selectTags: ["tag", "value"], limit: 5001 }, signal));
   if (rawProblems.length > 5000) throw new BffError(503, "zabbix_problems_too_large");
   const triggerids = [...new Set(rawProblems.map(problem => problem.objectid))];
@@ -86,12 +104,15 @@ export async function collectSnapshots(options: {
     .filter(trigger => trigger.status === "0")
     .map(({ triggerid, hosts, items }) => ({ triggerid, hosts, items }));
   const problems = normalizeProblems(activeProblems, triggers, inventory);
+  asgard.asgardAgentStorageSources = await supplemental;
+  const asgardCapacity = asgardStorageCapacity(asgard, enabledHosts, asgardConfig.settings, options.now, asgardConfig.trackedVolumes);
+  asgard.asgardEffectiveStorage = asgardCapacity.effective;
+  asgard.asgardProvisionedStorage = asgardCapacity.provisioned;
   const resources = configs.filter(c => c.enabled && c.dashboardEnabled).map(config => configuredResource(config, inventory));
   const highlighted = resources.map(resource => cardResource(resource, inventory.hosts));
   const critical = resources.filter(r => r.config.critical);
   const criticalAffected = critical.some(r => !r.resource || ("availability" in r.resource ? r.resource.availability === "unknown" : r.resource.status === "unknown")) ? null : critical.filter(r => r.resource && ("availability" in r.resource ? r.resource.availability === "unreachable" : r.resource.status !== "running" || r.resource.health === "unhealthy")).length;
   const summary = { ...summarize(inventory, problems, criticalAffected), problems: activeProblems.length };
-  const asgard = inventory.hosts.find(h => h.hostKey === scope.asgardHostKey)!;
   const entries: Record<string, unknown> = {
     [snapshotKeys.hosts]: inventory.hosts, [snapshotKeys.problems]: problems,
     [snapshotKeys.overview]: overviewSnapshotSchema.parse({ summary, asgardSummary: { host: asgard, vms: asgard.vms } }),
@@ -129,6 +150,7 @@ export async function collectSnapshots(options: {
       problems: rawProblems, triggers: triggerRows, storage: storageSnapshotSchema.parse(entries[snapshotKeys.storages]), checkedAt, rpc, signal });
     await recordAgentUsage({ targets: [...notificationTargets.values()], configs, hosts: inventory.hosts, disabledHosts: scope.hosts.filter(h => h.status === "1").map(h => h.host), checkedAt, scopeRevision: settings.scope?.revision ?? 0, signal });
     await recordStorageUsage([...notificationTargets.values()], storageSnapshotSchema.parse(entries[snapshotKeys.storages]), checkedAt, signal);
+    if (enabledHostKeys.has(asgard.hostKey)) await recordAsgardStorageUsage(asgard, asgardConfig, [...notificationTargets.values()], checkedAt, settings.scope?.revision ?? 0, signal);
     const services = await getPrisma().signalService.findMany({ include: { target: { include: { links: true } } } });
     const fresh = (until: string | null | undefined) => !!until && Date.parse(until) > checkedAt;
     await recordSignalServiceNotifications({

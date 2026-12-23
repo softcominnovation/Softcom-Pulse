@@ -159,6 +159,7 @@ td small { display: block; color: #999; font-size: 9px; margin-top: 4px; }
 .metric-legend .memory { color: #58a6ff; }
 .metric-legend .disk { color: #e3a700; }
 .asgard-metrics .reading { padding-bottom: 10px; }
+.asgard-metrics .asgard-storage-reading > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .signal-jobs { display: table; width: 100%; table-layout: fixed; border-spacing: 6px 0; }
 .signal-jobs > div { display: table-cell; border: 1px solid #363636; border-radius: 7px; background: #222; padding: 10px; vertical-align: top; }
 .signal-jobs strong { display: block; font: 18px monospace; }

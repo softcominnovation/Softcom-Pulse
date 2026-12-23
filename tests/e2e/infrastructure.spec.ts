@@ -174,6 +174,41 @@ test("VM totals reflect evidence and fill the storage column beside history", as
   await expect(summary.getByText("0 VMs no inventário")).toBeVisible();
 });
 
+test("ASGARD private storage details show provisioning and save one global effective usage rule", async ({ page }) => {
+  const state = await infrastructureFixture(page), host = state.hosts[0], sample = host.metrics.cpuUsagePercent!;
+  host.storages = ["local", "local-lvm", "muninn-pbs"].map(name => ({ ...host.storages[0], key: name, name }));
+  host.asgardEffectiveStorage = { complete: true, included: 26, excluded: 6, missing: 0, usagePercent: { ...sample, value: 48.28 }, usedBytes: { ...sample, unit: "bytes", value: 1220.56 * 1024 ** 3 }, totalBytes: { ...sample, unit: "bytes", value: 2528.24 * 1024 ** 3 } };
+  host.asgardProvisionedStorage = { complete: true, included: 32, excluded: 0, missing: 0, usagePercent: { ...sample, value: 126.57 }, usedBytes: { ...sample, unit: "bytes", value: 3200 * 1024 ** 3 }, totalBytes: { ...sample, unit: "bytes", value: 2528.24 * 1024 ** 3 } };
+  const linked = host.vms[0], excluded = host.vms[1];
+  const settings = { poolConfirmed: false, excludedVmKeys: [] as string[], volumes: [], warningPercent: null as number | null };
+  const data = { config: { revision: 0, settings, trackedVolumes: [] }, resourceId: null, stale: false, eligible: true, notificationEnabled: false, lookupComplete: true, vms: [{ vmKey: linked.vmKey, vmId: linked.vmId, name: "VM monitorada", linked: true, matchedByName: false, defaultKeys: ["root"], filesystems: [{ key: "root", name: "/" }] }, { vmKey: excluded.vmKey, vmId: excluded.vmId, name: "VM de teste", linked: false, matchedByName: false, defaultKeys: [], filesystems: [] }] };
+  const writes: unknown[] = [];
+  await page.route("**/api/settings/asgard-storage/ASGARD", async route => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON(); writes.push(body);
+      await route.fulfill({ json: { data: { ...data, config: { ...data.config, revision: 1, settings: body.settings } } } });
+    } else await route.fulfill({ json: { data } });
+  });
+  await signIn(page); await page.goto("/asgard?hostKey=ASGARD");
+  const storage = page.locator(".asgard-storage .device-panel");
+  await expect(storage.getByRole("heading", { name: "Uso efetivo das VMs", exact: true })).toBeVisible();
+  await expect(storage.locator('[aria-label="Uso efetivo das VMs"]')).toContainText("48,3%");
+  await expect(storage.locator('[aria-label="Capacidade provisionada às VMs"]')).toContainText("126,6%");
+  await expect(storage.getByText("Capacidade provisionada acima da capacidade física", { exact: false })).toBeVisible();
+  await storage.getByRole("button", { name: "Configurar armazenamento" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("checkbox", { name: /VM de teste/ })).toBeChecked();
+  await dialog.getByRole("checkbox", { name: /Confirmo as correspondências/ }).check();
+  await dialog.getByRole("checkbox", { name: "Alertar uso efetivo das VMs" }).check();
+  await expect(dialog.getByLabel("Limite de ocupação (%)")).toHaveValue("70");
+  await dialog.getByRole("button", { name: "Salvar armazenamento e alerta" }).click();
+  await expect(dialog.getByText("Configuração de armazenamento salva.", { exact: false })).toBeVisible();
+  expect(writes).toEqual([{ expectedRevision: 0, settings: { poolConfirmed: true, excludedVmKeys: [excluded.vmKey], volumes: [], warningPercent: 70 } }]);
+  await page.goto("/");
+  await expect(page.locator(".asgard-panel")).toContainText("48,3%");
+  await expect(page.getByText("Capacidade provisionada às VMs", { exact: true })).toHaveCount(0);
+});
+
 test("VM links and selector switch the whole view without loading parent history", async ({ page }) => {
   const state = await infrastructureFixture(page); await signIn(page);
   const link = page.getByRole("link", { name: "vm-operacao-1", exact: true });

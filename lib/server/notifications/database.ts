@@ -41,7 +41,7 @@ export async function readPolicy(client: PoolClient, lock = false) {
   if (!parsed.success) throw new BffError(503, "notifications_unavailable");
   return parsed.data;
 }
-export const webhookEligibleSql = "e.announce AND e.critical_at_occurrence AND e.severity='critical' AND e.transition IN ('opened','escalated')";
+export const webhookEligibleSql = "e.announce AND e.critical_at_occurrence AND e.severity='critical' AND e.transition IN ('opened','escalated') AND e.message_code<>'integrity_webhook'";
 
 export type Stream = { revision: string; delivery_revision: string; generation: string; minimum_revision: string };
 export async function readStream(client: PoolClient) {

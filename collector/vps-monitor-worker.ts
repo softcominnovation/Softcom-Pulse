@@ -6,6 +6,8 @@ import { getDatabase } from "../lib/server/database.ts";
 import { getCache } from "../lib/server/cache.ts";
 import { getPrisma } from "../lib/server/prisma.ts";
 import { BffError } from "../lib/server/bff.ts";
+import { recordIntegrityHeartbeat } from "../lib/server/monitoring-health/store.ts";
+import { superviseMonitoringHealth } from "../lib/server/monitoring-health/supervisor.ts";
 
 export function createVpsMonitorCycle(run = runVpsMonitorCycle) {
   let active: Promise<boolean> | null = null;
@@ -41,6 +43,7 @@ export async function runVpsMonitor(once = false) {
       const started = Date.now();
       await lease.query("SELECT 1");
       const success = await cycle(shutdown.signal);
+      if (!once && !shutdown.signal.aborted) { await recordIntegrityHeartbeat("vps", success); await superviseMonitoringHealth(); }
       console.log(JSON.stringify({ event: "vps_monitor_cycle", success, durationMs: Date.now() - started }));
       if (once) { if (!success) process.exitCode = 1; break; }
       if (!shutdown.signal.aborted) await delay(Math.max(0, interval - (Date.now() - started)), undefined, { signal: shutdown.signal }).catch(() => undefined);

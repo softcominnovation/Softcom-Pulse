@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { initialPublicMonitorSettings } from "../lib/server/monitor-compat/settings.ts";
 import { buildDemoHosts, buildDemoOverview, buildDemoPresentation } from "../lib/server/monitoring/demo-data.ts";
 import { monitorFixture } from "./fixtures/monitor-compat.mjs";
+import { integrityAsgardRef } from "../lib/notifications/integrity.ts";
 
 test("classic ASGARD substitutes the existing storage slot without exposing provisioned capacity", () => {
   const model = monitorFixture(), host = model.overview.data.asgardSummary.host;
@@ -26,6 +27,9 @@ test("classic ASGARD substitutes the existing storage slot without exposing prov
   assert.match(html, /Disco do host/); assert.match(html, /Backups/);
   assert.match(html, /data-incident-state="attention"/);
   assert.doesNotMatch(html, /126,6%|Capacidade provisionada/);
+  block.data.resourceConfigId = null;
+  model.highlightTargets = new Set([integrityAsgardRef]);
+  assert.ok(renderCompatibleContent(model).includes(`data-incident-target="${integrityAsgardRef}" data-incident-state="error"`));
 });
 
 test("classic VM rows consume the same memory projection without changing their markup or raw CPU", () => {

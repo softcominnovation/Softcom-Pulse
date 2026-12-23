@@ -67,3 +67,14 @@ test("ASGARD attention and critical incidents coexist, with critical border prio
   assert.deepEqual(states, {});
   reducer.dispose();
 });
+
+test("one correlated outage highlights all affected panels and recovers without clearing a separate incident", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100000 });
+  let states; const scope = createContext({ Date, setTimeout, clearTimeout }); script.runInContext(scope);
+  const reducer = scope.PulseIncidentHighlights.create(next => { states = { ...next }; }, () => true);
+  reducer.replace([{ incidentId: "global", targetRef: "integration", targetRefs: ["asgard", "vm"] }, { incidentId: "individual", targetRef: "vm" }]);
+  assert.deepEqual(states, { integration: "error", asgard: "error", vm: "error" });
+  reducer.apply([{ payload: { incident: { id: "global", targetRef: "integration", status: "resolved", closedAt: new Date().toISOString() }, highlighted: false } }], Date.now(), 60000);
+  assert.equal(states.vm, "error"); assert.equal(states.asgard, "recovered");
+  t.mock.timers.tick(5000); assert.deepEqual(states, { vm: "error" }); reducer.dispose();
+});

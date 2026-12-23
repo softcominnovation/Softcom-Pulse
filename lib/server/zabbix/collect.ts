@@ -27,8 +27,9 @@ import { collectStorage, needsStorageValue, isStorageHost } from "./storage.ts";
 import { readSnapshotBatch, snapshotData } from "../cache/snapshots.ts";
 import { storageSnapshotSchema, type StorageSnapshot } from "../../storage/contracts.ts";
 import { getPrisma } from "../prisma.ts";
+import { captureIntegrityInventory } from "../monitoring-health/inventory.ts";
 
-const hostOutput = ["hostid", "host", "name", "status"];
+const hostOutput = ["hostid", "host", "name", "status", "monitored_by", "proxyid", "proxy_groupid", "assigned_proxyid", "maintenance_status"];
 const triggerSchema = z.object({
   triggerid: z.string(),
   status: z.string(),
@@ -143,7 +144,7 @@ export async function collectSnapshots(options: {
       console.error(JSON.stringify({ event: "agent_discovery_failed", error: code }));
     }
   }
-  const notify = async () => {
+  const notifyPrimary = async () => {
     if (!notificationTargets.size || signal?.aborted) return;
     const checkedAt = options.now ?? Date.now();
     await recordZabbixNotifications({ targets: [...notificationTargets.values()], configs, inventory, hosts: scope.hosts,
@@ -171,6 +172,12 @@ export async function collectSnapshots(options: {
       coverage: inventory.hosts.filter(host => host.role === "linux").map(host => ({ hostKey: host.hostKey, complete: false, fresh: false, names: [] as string[] })),
       checkedAt, signal,
     });
+  };
+  const notify = async () => {
+    try { await notifyPrimary(); }
+    finally {
+      if (!options.scope) await captureIntegrityInventory({ hosts: inventory.hosts, rawHosts: scope.hosts, storage: storageSnapshotSchema.parse(entries[snapshotKeys.storages]), targets: [...notificationTargets.values()], asgardHostKey: scope.asgardHostKey, rpc, checkedAt: options.now ?? Date.now(), signal });
+    }
   };
   return { entries, discovery, notify, counts: { hosts: inventory.hosts.length, vms: summary.vms, containers: inventory.containers.length, problems: activeProblems.length } };
 }

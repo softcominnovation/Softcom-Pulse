@@ -31,6 +31,20 @@ async function freePort() {
   await new Promise(resolve => server.close(resolve));
   return port;
 }
+test("detailed integrity health requires its own key and preserves the ordinary health endpoint", { timeout: 30000 }, async () => {
+  const key = "health-test-key-" + randomUUID();
+  await withServer({ PULSE_HEALTH_API_KEY: key, DATABASE_URL: "postgresql://test:test@127.0.0.1:1/test", REDIS_URL: "redis://127.0.0.1:1" }, async base => {
+    const route = base + "/api/monitoring/health";
+    for (const headers of [{}, { "x-api-key": "wrong" }]) {
+      const result = await fetch(route, { headers }); assert.equal(result.status, 401); assert.deepEqual(await result.json(), { error: "unauthorized" });
+    }
+    const detailed = await fetch(route, { headers: { "x-api-key": key } });
+    assert.equal(detailed.status, 503);
+    assert.deepEqual(await detailed.json(), { status: "unavailable", checks: { database: "down", cache: "down" } });
+    const legacy = await fetch(base + "/api/health");
+    assert.equal(legacy.status, 503); assert.deepEqual(await legacy.json(), { status: "unavailable", checks: { database: "down", cache: "down" } });
+  });
+});
 async function withServer(environment, run) {
   const port = await freePort();
   const child = spawn(process.execPath, [fileURLToPath(new URL("server.js", standalone))], {

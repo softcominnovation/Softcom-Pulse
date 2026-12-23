@@ -45,8 +45,8 @@ async function initialHighlights(request: Request, reader: typeof publicGet) {
       const response = await reader(publicRequest(request, "/api/public/monitoring/notifications?limit=1&highlights=1"), ["monitoring", "notifications"]);
       if (!response.ok) return undefined;
       const { highlights } = await response.json();
-      const rows: { targetRef: string; severity?: string }[] = highlights ?? [];
-      return { error: new Set(rows.filter(item => item.severity !== "warning").map(item => item.targetRef)), attention: new Set(rows.filter(item => item.severity === "warning").map(item => item.targetRef)) };
+      const rows: { targetRef: string; targetRefs?: string[]; severity?: string }[] = highlights ?? [];
+      return { error: new Set(rows.filter(item => item.severity !== "warning").flatMap(item => [item.targetRef, ...(item.targetRefs ?? [])])), attention: new Set(rows.filter(item => item.severity === "warning").flatMap(item => [item.targetRef, ...(item.targetRefs ?? [])])) };
     };
     return await Promise.race([load(), new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), 700); })]);
   } catch { return undefined; }

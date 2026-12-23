@@ -6,6 +6,7 @@ export const zabbixHostSchema = z.object({
   hostid: text, host: text, name: text, status: text,
   tags: z.array(tagSchema).default([]), hostgroups: z.array(z.object({ name: text })).default([]),
   interfaces: z.array(z.object({ type: text, main: text, available: text })).default([]),
+  monitored_by: text.optional(), proxyid: text.optional(), proxy_groupid: text.optional(), assigned_proxyid: text.optional(), maintenance_status: text.optional(),
 });
 export const itemSchema = z.object({
   itemid: text, hostid: text, name: text, key_: text, type: text, value_type: text, units: text,

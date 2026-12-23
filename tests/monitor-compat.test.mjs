@@ -12,6 +12,22 @@ import { initialPublicMonitorSettings } from "../lib/server/monitor-compat/setti
 import { buildDemoHosts, buildDemoOverview, buildDemoPresentation } from "../lib/server/monitoring/demo-data.ts";
 import { monitorFixture } from "./fixtures/monitor-compat.mjs";
 
+test("classic ASGARD substitutes the existing storage slot without exposing provisioned capacity", () => {
+  const model = monitorFixture(), host = model.overview.data.asgardSummary.host;
+  host.storages = ["local", "local-lvm", "muninn-pbs"].map(name => ({ ...host.storages[0], name, key: name }));
+  const metric = { value: 48.28, unit: "percent", quality: "fresh", observedAt: new Date(model.now).toISOString(), validUntil: new Date(model.now + 60000).toISOString() };
+  host.asgardEffectiveStorage = { usagePercent: metric, complete: true, included: 26, excluded: 6, missing: 0 };
+  host.asgardProvisionedStorage = { usagePercent: { ...metric, value: 126.57 }, complete: true, included: 32, excluded: 0, missing: 0 };
+  const block = model.overview.data.blocks.find(item => item.type === "asgard_summary");
+  block.data.resourceConfigId = "asgard-test";
+  model.highlightAttentionTargets = new Set(["resource:asgard-test"]);
+  const html = renderCompatibleContent(model);
+  assert.match(html, /Uso das VMs<\/span><strong>48,3%/);
+  assert.match(html, /Disco do host/); assert.match(html, /Backups/);
+  assert.match(html, /data-incident-state="attention"/);
+  assert.doesNotMatch(html, /126,6%|Capacidade provisionada/);
+});
+
 test("classic VM rows consume the same memory projection without changing their markup or raw CPU", () => {
   const model = monitorFixture(), vm = model.overview.data.asgardSummary.vms[0];
   const metric = { value: 29.91, unit: "percent", quality: "fresh", memoryBasis: "available", observedAt: new Date().toISOString() };

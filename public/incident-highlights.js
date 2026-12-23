@@ -10,7 +10,10 @@
         if (recovered[ref] <= now) delete recovered[ref];
         else { states[ref] = 'recovered'; next = Math.min(next, recovered[ref]); }
       });
-      Object.keys(incidents).forEach(function (id) { states[incidents[id]] = 'error'; });
+      Object.keys(incidents).forEach(function (id) {
+        var item = incidents[id];
+        if (states[item.ref] !== 'error') states[item.ref] = item.state;
+      });
       if (next !== Infinity) timer = setTimeout(publish, next - now);
       paint(states);
     }
@@ -18,7 +21,7 @@
       replace: function (rows) {
         incidents = Object.create(null);
         recovered = Object.create(null);
-        rows.forEach(function (row) { incidents[row.incidentId] = row.targetRef; });
+        rows.forEach(function (row) { incidents[row.incidentId] = { ref: row.targetRef, state: row.severity === 'warning' ? 'attention' : 'error' }; });
         publish();
       },
       apply: function (changes, serverTime, maxAge) {
@@ -28,8 +31,9 @@
           if (!item) return;
           var ref = item.targetRef;
           if (change.payload.highlighted && item.status === 'active') {
-            if (incidents[item.id] === ref) return;
-            incidents[item.id] = ref;
+            var state = item.severity === 'warning' ? 'attention' : 'error';
+            if (incidents[item.id] && incidents[item.id].ref === ref && incidents[item.id].state === state) return;
+            incidents[item.id] = { ref: ref, state: state };
             delete recovered[ref];
           } else if (incidents[item.id]) {
             delete incidents[item.id];
@@ -39,7 +43,7 @@
           changed = true;
         });
         if (!changed) return;
-        Object.keys(incidents).forEach(function (id) { delete endings[incidents[id]]; });
+        Object.keys(incidents).forEach(function (id) { delete endings[incidents[id].ref]; });
         Object.keys(endings).forEach(function (ref) {
           if (endings[ref] && wasVisible(ref)) recovered[ref] = Date.now() + 5000;
         });
@@ -50,7 +54,7 @@
   }
   function wasVisible(ref) {
     if (document.hidden) return false;
-    var nodes = document.querySelectorAll('[data-incident-state="error"]');
+    var nodes = document.querySelectorAll('[data-incident-state="error"],[data-incident-state="attention"]');
     for (var index = 0; index < nodes.length; index++) {
       if (nodes[index].getAttribute('data-incident-target') === ref && nodes[index].getClientRects().length) return true;
     }

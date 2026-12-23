@@ -4,7 +4,7 @@ import { notificationDateSchema, notificationDay, notificationDateError } from "
 import { notificationTargetRefSchema, type NotificationSeverity, type NotificationSound, type NotificationEventType, notificationRuntime } from "./policy.ts";
 
 export const notificationMessages = {
-  usage_cpu: "CPU acima do limite", usage_memory: "RAM acima do limite", usage_disk: "Disco da VM acima do limite", usage_recovered: "Uso normalizado",
+  usage_cpu: "CPU acima do limite", usage_memory: "RAM acima do limite", usage_disk: "Disco da VM acima do limite", usage_asgard_disk: "ASGARD · uso efetivo das VMs acima do limite", usage_recovered: "Uso normalizado",
   unavailable: "Serviço indisponível", attention: "Serviço requer atenção", authorization: "Falha de autorização na consulta",
   invalid_response: "Resposta do monitor inválida", connection: "Falha ao consultar o serviço", problem: "Problema ativo no monitoramento",
   recovered: "Serviço recuperado", monitor_changed: "Acompanhamento encerrado por alteração do monitor",
@@ -29,7 +29,7 @@ export type NotificationEventView = {
 };
 export type NotificationCounts = { unreadCount: number; activeCount: number };
 export type NotificationSourceHealth = { source: "zabbix" | "probe" | "vps" | "signal"; lastCheckedAt: string | null; status: "receiving" | "stale" | "awaiting" };
-export type HighlightedIncident = { incidentId: string; targetRef: string };
+export type HighlightedIncident = { incidentId: string; targetRef: string; severity?: "warning" };
 export type NotificationSnapshot = {
   highlights?: HighlightedIncident[];
   events: NotificationEventView[]; incidents: NotificationIncidentView[]; counts: NotificationCounts;
@@ -64,6 +64,6 @@ export function notificationText(event: { messageCode: NotificationMessageCode; 
  const context = metricContextSchema.safeParse(event.metricContext);
  const storage = event.targetRef?.startsWith("storage:");
  if (!context.success || !event.messageCode.startsWith("usage_")) return storage && event.messageCode === "usage_disk" ? "Disco do Storage acima do limite" : notificationMessages[event.messageCode];
- const c=context.data, label = storage && c.metric === "disk" ? "Disco do Storage" : metricNames[c.metric];
+ const c=context.data, label = c.basis === "asgard-effective" ? "ASGARD · uso efetivo das VMs" : storage && c.metric === "disk" ? "Disco do Storage" : metricNames[c.metric];
  return `${label} ${event.messageCode === "usage_recovered" ? "normalizado" : "em"} ${c.valuePercent.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% · limite ${c.thresholdPercent}%`;
 }

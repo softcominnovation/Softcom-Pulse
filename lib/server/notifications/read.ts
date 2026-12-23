@@ -62,26 +62,26 @@ function delivery(targets: ReadonlyMap<string, NotificationTarget>, events: Noti
 
 // Look up only announced errors for the active (or changed) incidents.
 async function highlightEvidence(client: PoolClient, ids?: string[]) {
-  return (await client.query<{ id: string; ref: string; event_type: NotificationEventView["eventType"]; first_revision: string; source_severity: number | null }>(`
-    SELECT i.id, i.target_ref AS ref, i.source_severity, e.event_type, e.created_revision AS first_revision
+  return (await client.query<{ id: string; ref: string; event_type: NotificationEventView["eventType"]; first_revision: string; source_severity: number | null; severity: "critical" | "warning" }>(`
+    SELECT i.id, i.target_ref AS ref, i.source_severity, i.severity, e.event_type, e.created_revision AS first_revision
     FROM notification_incident i
     JOIN LATERAL (
       SELECT event_type, created_revision FROM notification_event
-      WHERE incident_id=i.id AND announce AND severity='critical' AND transition IN ('opened','escalated')
+      WHERE incident_id=i.id AND announce AND (severity='critical' OR (severity='warning' AND i.condition_key='metric:asgard-effective-disk')) AND transition IN ('opened','escalated')
       ORDER BY created_revision LIMIT 1
     ) e ON true
-    WHERE i.dismissed_at IS NULL AND ${ids ? "i.id=ANY($1::uuid[])" : "i.status='active' AND i.severity='critical'"}`, ids ? [ids] : [])).rows;
+    WHERE i.dismissed_at IS NULL AND (i.severity='critical' OR (i.severity='warning' AND i.condition_key='metric:asgard-effective-disk')) AND ${ids ? "i.id=ANY($1::uuid[])" : "i.status='active'"}`, ids ? [ids] : [])).rows;
 }
 
-function allowsHighlight(policy: Policy, target: NotificationTarget | undefined, eventType: NotificationEventView["eventType"], sourceSeverity: number | null) {
+function allowsHighlight(policy: Policy, target: NotificationTarget | undefined, eventType: NotificationEventView["eventType"], sourceSeverity: number | null, severity: "critical" | "warning") {
   return !!target && notificationDecision(policy, { targetRef: target.ref, critical: target.critical, monitoringEnabled: target.enabled,
-    eventType, severity: "critical", sourceSeverity }).enabled;
+    eventType, severity, sourceSeverity }).enabled;
 }
 async function highlightedIncidents(client: PoolClient, policy: Policy, targets: ReadonlyMap<string, NotificationTarget>): Promise<HighlightedIncident[]> {
   if (!policy.enabled) return [];
   const evidence = await highlightEvidence(client);
-  return evidence.filter(row => allowsHighlight(policy, targets.get(row.ref), row.event_type, row.source_severity))
-    .map(row => ({ incidentId: row.id, targetRef: row.ref }));
+  return evidence.filter(row => allowsHighlight(policy, targets.get(row.ref), row.event_type, row.source_severity, row.severity))
+    .map(row => ({ incidentId: row.id, targetRef: row.ref, ...(row.severity === "warning" ? { severity: "warning" as const } : {}) }));
 }
 
 async function listWithClient(client: PoolClient, query: z.infer<typeof notificationListQuery> & { highlights?: "1" }, scope: Cursor["scope"], incidents = false, incidentId?: string, range?: NotificationDateRange): Promise<NotificationSnapshot> {
@@ -149,7 +149,7 @@ export async function notificationChanges(after: string, limit: number, scope: C
     const hasMore = rows.length > limit;
     const changes = rows.slice(0, limit) as NotificationChangeView[];
     if (changes.some(change => ["policy_changed", "retention", "read_all"].includes(change.kind))) throw new BffError(409, "notification_resync_required");
-    const targets = indexTargets(changes.some(change => change.payload.event || change.payload.incident?.severity === "critical") ? await notificationTargets(client) : []);
+    const targets = indexTargets(changes.some(change => change.payload.event || change.payload.incident?.severity === "critical" || change.payload.incident?.messageCode === "usage_asgard_disk") ? await notificationTargets(client) : []);
     const events = delivery(targets, changes.flatMap(change => change.payload.event ? [change.payload.event] : []), policy);
     // A client can read an old feed page after another screen discarded that incident.
     if (events.length) {
@@ -164,18 +164,18 @@ export async function notificationChanges(after: string, limit: number, scope: C
     }
     const eventMap = new Map(events.map(event => [event.id, event]));
     for (const change of changes) if (change.payload.event) change.payload.event = eventMap.get(change.payload.event.id)!;
-    const critical = changes.flatMap(change => {
+    const highlightable = changes.flatMap(change => {
       const incident = change.payload.incident;
-      return incident?.status === "active" && incident.severity === "critical" ? [incident.id] : [];
+      return incident?.status === "active" && (incident.severity === "critical" || incident.messageCode === "usage_asgard_disk") ? [incident.id] : [];
     });
-    if (critical.length) {
-      const evidence = new Map((await highlightEvidence(client, critical)).map(row => [row.id, row]));
+    if (highlightable.length) {
+      const evidence = new Map((await highlightEvidence(client, highlightable)).map(row => [row.id, row]));
       for (const { payload, revision } of changes) {
         const incident = payload.incident;
-        if (incident?.status !== "active" || incident.severity !== "critical") continue;
+        if (incident?.status !== "active" || (incident.severity !== "critical" && incident.messageCode !== "usage_asgard_disk")) continue;
         const row = evidence.get(incident.id), target = targets.get(incident.targetRef);
         payload.highlighted = !!row && BigInt(row.first_revision) <= BigInt(revision)
-          && allowsHighlight(policy, target, row.event_type, incident.sourceSeverity);
+          && allowsHighlight(policy, target, row.event_type, incident.sourceSeverity, row.severity);
       }
     }
     const next = hasMore ? changes.at(-1)!.revision : end;

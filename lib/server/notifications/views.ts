@@ -2,10 +2,16 @@ import { metricContextSchema } from "../../config/agent-monitoring.ts";
 import "server-only";
 import { diagnosticSchema } from "./webhook-diagnostic.ts";
 import type { NotificationEventView, NotificationIncidentView } from "../../notifications/contracts.ts";
+import { metricValue } from "../../dashboard/format.ts";
 
 type Row = Record<string, unknown>;
 const date = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
 export function notificationDescription(row: Row, privateRead: boolean): string | undefined {
+  const capacity = metricContextSchema.safeParse(row.metric_context).data;
+  if (capacity?.basis === "asgard-effective" && String(row.message_code).startsWith("usage_")) {
+    const bytes = (value: number | undefined) => value === undefined ? "—" : metricValue({ value, unit: "bytes", quality: "fresh", observedAt: capacity.observedAt });
+    return `ASGARD · uso efetivo das VMs ${row.message_code === "usage_recovered" ? "normalizado" : "em"} ${capacity.valuePercent.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}% · limite ${capacity.thresholdPercent}% · ${bytes(capacity.usedBytes)} de ${bytes(capacity.totalBytes)} · ${capacity.coverage}`;
+  }
   const detail = diagnosticSchema.safeParse(row.diagnostic).data;
   const code = row.message_code;
   if (code === "problem") {

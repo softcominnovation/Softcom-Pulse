@@ -244,5 +244,5 @@ export function publicRouteGet(request: Request, context: { params: Promise<{ pa
 function publicAgentData(value: unknown): unknown {
  if (Array.isArray(value)) return value.map(publicAgentData);
  if (!value || typeof value !== "object") return value;
- return Object.fromEntries(Object.entries(value).filter(([key]) => key !== "agentMonitoring").map(([key,item]) => [key,publicAgentData(item)]));
+ return Object.fromEntries(Object.entries(value).filter(([key]) => !["agentMonitoring", "diskInventory", "asgardProvisionedStorage", "asgardAgentStorageSources"].includes(key)).map(([key,item]) => [key,publicAgentData(item)]));
 }

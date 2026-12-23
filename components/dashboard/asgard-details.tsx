@@ -3,7 +3,7 @@
 import { displayName } from "@/lib/monitoring/display-names";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useContext, useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, Server } from "lucide-react";
 import { asgardUrl, detailQuerySchema, selectHypervisor } from "@/lib/infrastructure/navigation";
@@ -13,16 +13,19 @@ import { HistoryPanel, RangeControls } from "@/components/infrastructure/history
 import { HistoryCache } from "@/components/infrastructure/use-history";
 import { ProblemsPanel } from "@/components/infrastructure/problems-panel";
 import { VmDetails } from "@/components/infrastructure/vm-details";
-import { EvidenceTimeContext } from "@/components/dashboard/metrics";
+import { EvidenceTimeContext, MetricValue } from "@/components/dashboard/metrics";
 import { filterVms, type VmStateFilter } from "@/lib/infrastructure/vm-list";
 import type { Host } from "@/lib/monitoring/contracts";
+import { asgardCoverage, storageName, type AsgardCapacity } from "@/lib/monitoring/asgard-storage";
+import { metricValue, timestamp } from "@/lib/dashboard/format";
+import { AsgardStorageSettingsDialog } from "@/components/admin/asgard-storage";
 
 export function AsgardDetails({ query }: { query: Record<string, string | string[] | undefined> }) {
   const parsed = detailQuerySchema.safeParse(query);
   return <EvidenceClock><HistoryCache>{parsed.success ? <AsgardContent selection={parsed.data} /> : <div className="detail-not-found" role="alert"><h1>Parâmetros inválidos</h1><p>Confira o host, a VM e o período informados no endereço.</p><Link href="/asgard">Voltar ao ASGARD</Link></div>}</HistoryCache></EvidenceClock>;
 }
 function AsgardContent({ selection }: { selection: { hostKey?: string; vm?: string; range: "1h" | "24h" | "7d" } }) {
-  const router = useRouter(), hosts = useHosts(), problems = useProblems();
+  const router = useRouter(), pathname = usePathname(), hosts = useHosts(), problems = useProblems();
   const result = hosts.data, host = result ? selectHypervisor(result, selection.hostKey) : undefined;
   const vm = host?.vms.find(item => item.vmKey === selection.vm && item.parentHostKey === host.hostKey);
   const stale = hosts.failed || !!result?.stale;
@@ -44,7 +47,9 @@ function AsgardContent({ selection }: { selection: { hostKey?: string; vm?: stri
     {host && <>
       {invalidVm && <div className="detail-not-found" role="alert"><h2>VM não encontrada</h2>{lastVm?.parent === host.hostKey && lastVm.key === selection.vm && <p>Última identificação: {lastVm.name} · {displayName(host)}.</p>}<p>A VM selecionada não está disponível neste host. Ela pode ter saído da coleta ou estar fora do escopo operacional.</p><Link href={asgardUrl(host.hostKey, undefined, selection.range)}>Voltar ao host</Link></div>}
       {!selection.vm && <><HostKpis host={host} stale={stale} /><div className="asgard-detail-layout">
-        <div className="asgard-storage"><DevicePanel title={`Armazenamento de ${displayName(host)}`} devices={host.storages} stale={stale} /><VmStateSummary vms={host.vms} stale={stale} /></div>
+        <div className="asgard-storage"><DevicePanel title={`Armazenamento de ${displayName(host)}`} devices={host.storages.map(storage => ({ ...storage, name: storageName(storage.name) === storage.name ? storage.name : `${storageName(storage.name)} · ${storage.name}` }))} stale={stale} action={pathname === "/asgard" ? <AsgardStorageSettingsDialog hostKey={host.hostKey} onSaved={hosts.refresh} /> : undefined}>
+          {pathname === "/asgard" && <><AsgardCapacityRow title="Uso efetivo das VMs" value={host.asgardEffectiveStorage} stale={stale} /><AsgardCapacityRow title="Capacidade provisionada às VMs" value={host.asgardProvisionedStorage} stale={stale} provisioned /></>}
+        </DevicePanel><VmStateSummary vms={host.vms} stale={stale} /></div>
         <div className="asgard-host-history"><HistoryPanel resource={{ type: "host", hostKey: host.hostKey, reference: null }} range={selection.range} name={displayName(host)} host={host} origin="Hipervisor · Zabbix" controls={controls} /></div>
       </div></>}
       {vm && <VmDetails key={`${host.hostKey}:${vm.vmKey}`} vm={vm} agent={agent} parentName={displayName(host)} range={selection.range} stale={stale} controls={controls} />}
@@ -53,6 +58,16 @@ function AsgardContent({ selection }: { selection: { hostKey?: string; vm?: stri
       {vm && <ProblemsPanel poll={problems} hostKeys={agent ? [agent.hostKey] : []} vm={vm} />}
     </>}
   </div>;
+}
+
+function AsgardCapacityRow({ title, value, stale, provisioned = false }: { title: string; value?: AsgardCapacity; stale: boolean; provisioned?: boolean }) {
+  const used = value?.usedBytes, total = value?.totalBytes, excess = used?.value != null && total?.value != null && used.value > total.value ? used.value - total.value : null;
+  return <article aria-label={title}><h3>{title}</h3><div className="device-amount"><span>{value?.complete ? "Uso" : "Cobertura parcial"}</span><MetricValue metric={value?.usagePercent} stale={stale} series="disk" compact /></div>
+    <dl className="device-capacity"><div><dt>{provisioned ? "Provisionado" : "Usado"}</dt><dd><MetricValue metric={used} stale={stale} compact /></dd></div><div><dt>Capacidade do local-lvm</dt><dd><MetricValue metric={total} stale={stale} compact /></dd></div></dl>
+    {provisioned && excess !== null && <p className="tone-warn">{value?.complete ? "Capacidade provisionada acima da capacidade física" : "Subtotal conhecido acima da capacidade física"} · {metricValue({ ...used!, value: excess })}</p>}
+    {provisioned && !value?.complete && !value?.estimated && <p className="device-time">Inventário completo dos discos virtuais ainda não fornecido pelo Zabbix.</p>}
+    <p className="device-time">{asgardCoverage(value)}{value?.estimated && " · estimativa pela capacidade virtual informada"}</p>
+    <p className="device-time">Evidência: {timestamp(value?.usagePercent?.observedAt)}</p></article>;
 }
 
 function AsgardVmList({ host, hosts, stale, selected, range }: { host: Host; hosts?: Host[]; stale: boolean; selected?: string; range: "1h" | "24h" | "7d" }) {

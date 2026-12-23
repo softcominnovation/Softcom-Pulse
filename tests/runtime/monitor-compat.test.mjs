@@ -243,6 +243,48 @@ function getWithHost(address, host, headers = {}) {
 }
 const oldUa = "Mozilla/5.0 (Linux; Android 11; TV) AppleWebKit/537.36 Version/4.0 Chrome/83.0.4103.120 Safari/537.36";
 
+test("classic ASGARD storage labels and effective usage keep the panel geometry at 200 percent", { timeout: 60000 }, async () => {
+  const pages = JSON.parse(execFileSync(process.execPath, ["--conditions=react-server", "--input-type=module", "-e", `
+    import { monitorFixture } from "./tests/fixtures/monitor-compat.mjs";
+    import { renderCompatiblePage } from "./lib/server/monitor-compat/render.ts";
+    const pages = {};
+    for (const scale of [100,200]) {
+      const model = monitorFixture(), host = model.overview.data.asgardSummary.host;
+      const config = model.screen.blocks.find(block => block.type === 'asgard_summary'); config.monitorFontScalePercent = scale;
+      const metric = { value: 48.28, unit: 'percent', quality: 'fresh', observedAt: new Date(model.now).toISOString(), validUntil: new Date(model.now+60000).toISOString() };
+      host.storages = ['pbs','lvm','root'].map((name,index) => ({ ...host.storages[index], name, key:name, metrics:{diskUsagePercent:{...metric,value:[58.4,95.13,17.1][index]}} }));
+      pages[scale+'-before']=renderCompatiblePage(model,'Pulse');
+      host.storages.forEach((item,index)=>{item.name=['muninn-pbs','local-lvm','local'][index]});
+      host.asgardEffectiveStorage={usagePercent:metric,complete:true,included:26,excluded:6,missing:0};
+      host.asgardProvisionedStorage={usagePercent:{...metric,value:126.57},complete:true,included:32,excluded:0,missing:0};
+      pages[scale+'-after']=renderCompatiblePage(model,'Pulse');
+    }
+    process.stdout.write(JSON.stringify(pages));
+  `], { cwd: fileURLToPath(root), encoding: "utf8", windowsHide: true }));
+  await shipped(async base => {
+    const browser = await chromium.launch(), context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    try {
+      await page.route("**/monitor/compat?asgard-layout=*", route => route.fulfill({ contentType: "text/html", body: pages[new URL(route.request().url()).searchParams.get("asgard-layout")] }));
+      const bounds = () => page.locator(".block-asgard_summary").evaluate(node => {
+        const grid = node.querySelector(".asgard-metrics"), panel = node.querySelector(".dashboard-panel");
+        return [grid.offsetHeight, grid.offsetWidth, panel.offsetHeight, panel.offsetWidth];
+      });
+      for (const width of [1366,1920]) for (const scale of [100,200]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.goto(base + "/monitor/compat?asgard-layout=" + scale + "-before");
+        await expect(page.locator(".block-asgard_summary .asgard-metrics")).toContainText("95,1%");
+        const before = await bounds();
+        await page.goto(base + "/monitor/compat?asgard-layout=" + scale + "-after");
+        await expect(page.locator(".block-asgard_summary .asgard-metrics")).toContainText("48,3%");
+        await expect(page.locator(".block-asgard_summary .asgard-metrics .reading")).toHaveCount(5);
+        await expect(page.locator(".block-asgard_summary")).not.toContainText("126,6%");
+        assert.deepEqual(await bounds(), before, `ASGARD geometry at ${width}px and ${scale}%`);
+      }
+    } finally { await browser.close(); }
+  });
+});
+
 test("incident neon follows individual targets in an opaque TV iframe across fragment refresh and recovery", { timeout: 60000 }, async () => {
   const fixture = JSON.parse(execFileSync(process.execPath, ["--conditions=react-server", "--input-type=module", "-e", `
     import { monitorFixture } from "./tests/fixtures/monitor-compat.mjs";

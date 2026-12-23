@@ -9,7 +9,7 @@ export type NotificationTarget = {
 };
 const targetSql = `SELECT t.*,s.epoch FROM (
   SELECT 'resource:'||id AS ref,id,'resource' AS kind,COALESCE(display_name,'Recurso monitorado') AS label,critical,enabled,
-    jsonb_build_object('hostKey',zabbix_host_key,'resourceType',resource_type,'selectorType',selector_type,'selectorValue',selector_value,'agentMonitoring',agent_monitoring) AS identity FROM monitored_resource_config
+    jsonb_build_object('hostKey',zabbix_host_key,'resourceType',resource_type,'selectorType',selector_type,'selectorValue',selector_value,'agentMonitoring',agent_monitoring,'asgardStorage',CASE WHEN resource_type='host' THEN (SELECT value FROM pulse_settings WHERE key='asgardStorage:'||zabbix_host_key) END) AS identity FROM monitored_resource_config
   UNION ALL SELECT 'external_service:'||id,id,'external_service',display_name,critical,enabled,'{}'::jsonb FROM external_service
   UNION ALL SELECT 'standalone_vps:'||id,id,'standalone_vps',name,critical,enabled AND NOT monitor_paused AND base_url IS NOT NULL,'{}'::jsonb FROM standalone_vps
   UNION ALL SELECT 'signal_target:'||id,id,'signal_target',display_name,critical,enabled,'{}'::jsonb FROM signal_target

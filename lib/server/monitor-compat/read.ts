@@ -24,6 +24,7 @@ export type CompatibleMonitor = {
   screen: PresentationDocument["screens"][number];
   overview: ReadResult<Overview> | null;
   highlightTargets?: ReadonlySet<string>;
+  highlightAttentionTargets?: ReadonlySet<string>;
   error: string | null;
   layout: "overview" | "wall";
   tv: boolean;
@@ -44,7 +45,8 @@ async function initialHighlights(request: Request, reader: typeof publicGet) {
       const response = await reader(publicRequest(request, "/api/public/monitoring/notifications?limit=1&highlights=1"), ["monitoring", "notifications"]);
       if (!response.ok) return undefined;
       const { highlights } = await response.json();
-      return new Set<string>((highlights ?? []).map((item: { targetRef: string }) => item.targetRef));
+      const rows: { targetRef: string; severity?: string }[] = highlights ?? [];
+      return { error: new Set(rows.filter(item => item.severity !== "warning").map(item => item.targetRef)), attention: new Set(rows.filter(item => item.severity === "warning").map(item => item.targetRef)) };
     };
     return await Promise.race([load(), new Promise<undefined>(resolve => { timeout = setTimeout(() => resolve(undefined), 700); })]);
   } catch { return undefined; }
@@ -74,5 +76,6 @@ export async function readCompatibleMonitor(request: Request, reader = publicGet
     if (validated.data.screenId !== screen.id || validated.data.presentationRevision !== document.revision) error = "A apresentação mudou. A atualização será tentada novamente.";
     else overview = validated;
   } catch { error = "Não foi possível atualizar os dados. Tente novamente."; }
-  return { document, screens, screen, overview, highlightTargets: await initial, error, layout: layout === "overview" || layout === "wall" ? layout : screen.layout, tv: tv ? tv === "1" : true, theme: theme === "light" ? "light" : "dark", now: Date.now(), refreshAfterMs: Math.max(5000, Math.min(60000, overview?.refreshAfterMs ?? 20000)) };
+  const highlights = await initial;
+  return { document, screens, screen, overview, highlightTargets: highlights?.error, highlightAttentionTargets: highlights?.attention, error, layout: layout === "overview" || layout === "wall" ? layout : screen.layout, tv: tv ? tv === "1" : true, theme: theme === "light" ? "light" : "dark", now: Date.now(), refreshAfterMs: Math.max(5000, Math.min(60000, overview?.refreshAfterMs ?? 20000)) };
 }

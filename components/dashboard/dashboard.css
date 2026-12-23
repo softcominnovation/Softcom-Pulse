@@ -200,6 +200,7 @@
 .storage-summary h3 svg { width: calc(15px * var(--dashboard-scale, 1)); height: calc(15px * var(--dashboard-scale, 1)); }
 .storage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(16px * var(--dashboard-scale, 1)); }
 .storage-grid h4 { font-size: calc((calc(11px * var(--dashboard-scale, 1))) * var(--monitor-font-scale, 1)); margin-bottom: calc(6px * var(--dashboard-scale, 1)); overflow-wrap: anywhere; }
+.asgard-compact .storage-grid .asgard-storage-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .storage-capacity { font-size: calc((calc(9px * var(--dashboard-scale, 1))) * var(--monitor-font-scale, 1)); color: var(--pulse-muted); margin: calc(6px * var(--dashboard-scale, 1)) 0 calc(2px * var(--dashboard-scale, 1)); }
 .vm-caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: calc(8px * var(--dashboard-scale, 1)); border-top: 1px solid var(--pulse-line); padding: calc(10px * var(--dashboard-scale, 1)) calc(18px * var(--dashboard-scale, 1)); }
 .vm-caption { flex-shrink: 0; }

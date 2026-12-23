@@ -58,5 +58,6 @@ export const metricContextSchema = z.object({
   metric: z.enum(["cpu", "memory", "disk"]), valuePercent: z.number().finite().nonnegative(),
   thresholdPercent: z.number().min(1).max(100), recoveryPercent: z.number().nonnegative(),
   source: z.literal("agent"), observedAt: z.iso.datetime(), coverage: z.string().max(120),
+  basis: z.literal("asgard-effective").optional(), usedBytes: z.number().finite().nonnegative().optional(), totalBytes: z.number().finite().positive().optional(),
 });
 export type MetricContext = z.infer<typeof metricContextSchema>;

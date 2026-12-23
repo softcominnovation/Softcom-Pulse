@@ -1,7 +1,7 @@
 import { metricContextSchema, type MetricContext } from "../../config/agent-monitoring.ts";
 import { evaluateUsage, type UsageCheckpoint, type UsageSample } from "../../notifications/usage.ts";
 import { diagnosticSchema, type WebhookDiagnostic } from "./webhook-diagnostic.ts";
-import { usageRule, storageUsageRule } from "./usage-rule.ts";
+import { usageRule, storageUsageRule, asgardStorageUsageRule } from "./usage-rule.ts";
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -68,7 +68,8 @@ export async function recordNotificationObservations(target: NotificationTarget,
       let usage: UsageCheckpoint | undefined;
       if (row.usage) {
         if (current.kind === "storage" && row.usage.metric !== "disk") continue;
-        if (row.usage.rule !== (current.kind === "storage" ? storageUsageRule(current.identity) : usageRule(current.identity.agentMonitoring, row.usage.metric))) continue;
+        const rule = row.key === "metric:asgard-effective-disk" ? asgardStorageUsageRule(current.identity.asgardStorage) : current.kind === "storage" ? storageUsageRule(current.identity) : usageRule(current.identity.agentMonitoring, row.usage.metric);
+        if (row.usage.rule !== rule) continue;
         const prepared = evaluateUsage(previous?.usage, row.usage, row.observation.checkedAt);
         usage = prepared.checkpoint;
         if (row.observation.state !== "suppressed") row.observation.state = prepared.state;

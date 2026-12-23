@@ -7,6 +7,7 @@ import { keyParts, metric, observationContext, observedText, opaqueReference } f
 import { mapMetrics, provisionedCpuMaster, stateBinding } from "./mapping.ts";
 import { sourceKey, type SourceBindings, type Binding } from "./bindings.ts";
 import { correlatedHost, type MonitoringScope } from "./scope.ts";
+import { vmDiskConfigItem, vmDiskInventory } from "./asgard-disks.ts";
 
 export type Trigger = { triggerid: string; hosts: { host: string }[]; items: { itemid: string; key_?: string }[] };
 export function normalizeInventory(rawHosts: ZabbixHost[], items: Item[], asgardHostKey: string, vmLinks: MonitoringScope["vmLinks"], now = Date.now()) {
@@ -60,7 +61,8 @@ export function normalizeInventory(rawHosts: ZabbixHost[], items: Item[], asgard
         const vmKey = opaqueReference("vm", raw.host, vmId), vmStateItem = group.find(i => keyParts(i.key_).base.endsWith(".vmstatus"));
         const vmState = observedText(vmStateItem, context), m = mapMetrics(group, context), sb = stateBinding(vmStateItem, "status", context);
         if (sb) m.bindings.push(sb);
-        vms.push({ vmKey, vmId: vmId.split('/')[1], name: tag(group[0].tags, "name") ?? vmId, parentHostKey: raw.host, state: ["running", "stopped", "paused"].includes(vmState ?? "") ? vmState as VirtualMachine["state"] : "unknown", metrics: m.metrics, linuxHostKey: correlatedHost(raw.host, vmId, rawHosts, vmLinks), evidence: evidence(vmStateItem) });
+        const diskConfigs = own.filter(item => vmDiskConfigItem(item) && keyParts(item.key_).args[0] === vmId);
+        vms.push({ vmKey, vmId: vmId.split('/')[1], name: tag(group[0].tags, "name") ?? vmId, parentHostKey: raw.host, state: ["running", "stopped", "paused"].includes(vmState ?? "") ? vmState as VirtualMachine["state"] : "unknown", metrics: m.metrics, diskInventory: diskConfigs.length === 1 ? vmDiskInventory(diskConfigs[0], context) : undefined, linuxHostKey: correlatedHost(raw.host, vmId, rawHosts, vmLinks), evidence: evidence(vmStateItem) });
         record("vm", raw.host, vmKey, group, m.bindings);
       }
     }

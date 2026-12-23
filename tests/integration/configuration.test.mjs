@@ -1511,3 +1511,67 @@ test("monitor text scales persist per block and screen through private and publi
     await savePresentation({expectedRevision:(await getPresentation()).data.revision,settings});
   }
 });
+
+test("ASGARD storage settings share one target and cancel only their own alert; public reads omit provisioning", async () => {
+  const { readAsgardStorage, saveAsgardStorage } = await import("../../lib/server/config/asgard-storage.ts");
+  const { asgardStorageCapacity } = await import("../../lib/monitoring/asgard-storage.ts");
+  const { notificationTargets } = await import("../../lib/server/notifications/targets.ts");
+  const { asgardStorageObservation } = await import("../../lib/server/notifications/asgard-storage-usage.ts");
+  const { recordNotificationObservations } = await import("../../lib/server/notifications/engine.ts");
+  const { listNotifications } = await import("../../lib/server/notifications/read.ts");
+  const hostKey = "asgard-storage-test", { parent, vm } = namedVmFixture(hostKey, "9901"), targetId = randomUUID();
+  const previousPublicHosts = process.env.PULSE_PUBLIC_HOSTS, previousDemo = process.env.PULSE_DEMO_MODE;
+  const at = Date.now() - 120000, m = (value, time = at, unit = "bytes") => ({ value, unit, quality: "fresh", observedAt: new Date(time).toISOString(), validUntil: new Date(time + 600000).toISOString() });
+  vm.linuxHostKey = "asgard-agent-test"; vm.name = "vm-test";
+  vm.diskInventory = { disks: [{ pool: "local-lvm", volume: "local-lvm:vm-9901-disk-0", bytes: 125 }], complete: true, evidence: m(1, at, "count") };
+  const agent = { ...host(vm.linuxHostKey), role: "linux", filesystems: [{ key: "root", name: "/", filesystemType: "ext4", metrics: { diskUsedBytes: m(80), diskTotalBytes: m(100) } }] };
+  parent.storages = [{ key: "pool", name: "local-lvm", metrics: { diskTotalBytes: m(100), diskUsedBytes: m(90), diskUsagePercent: m(90, at, "percent") } }];
+  const oldSettings = (await getDatabase().query("SELECT key,value FROM pulse_settings WHERE key IN ('asgardHostKey','monitoringScope','notifications')")).rows;
+  try {
+    for (const [key, value] of [["asgardHostKey", hostKey], ["monitoringScope", { hostKeys: [hostKey, agent.hostKey], vmLinks: [{ hostKey: agent.hostKey, parentHostKey: hostKey, vmId: "qemu/9901" }], revision: 1 }]]) {
+      await getDatabase().query("INSERT INTO pulse_settings(key,value) VALUES($1,$2::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [key, JSON.stringify(value)]);
+    }
+    const { defaultNotificationPolicy } = await import("../../lib/notifications/policy.ts");
+    await getDatabase().query("INSERT INTO pulse_settings(key,value) VALUES('notifications',$1::jsonb) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value", [JSON.stringify(defaultNotificationPolicy())]);
+    await getDatabase().query("INSERT INTO monitored_resource_config(id,resource_type,zabbix_host_key,critical) VALUES($1,'host',$2,true)", [targetId, hostKey]);
+    await publish({ [keys.hosts]: [parent, agent], [keys.host(parent.hostKey)]: parent, [keys.overview]: { summary: emptySummary(), asgardSummary: { host: parent, vms: parent.vms } } });
+    const draft = (await readAsgardStorage(hostKey)).config.settings;
+    const input = { expectedRevision: 0, settings: { ...draft, poolConfirmed: true, warningPercent: 70 } };
+    const updates = await Promise.allSettled([saveAsgardStorage(hostKey, input), saveAsgardStorage(hostKey, input)]);
+    assert.equal(updates.filter(update => update.status === "fulfilled").length, 1);
+    assert.equal(updates.find(update => update.status === "rejected").reason.code, "revision_conflict");
+    const saved = (await readAsgardStorage(hostKey)); assert.equal(saved.resourceId, targetId); assert.equal(saved.config.revision, 1);
+    assert.equal(saved.notificationEnabled, true);
+    const target = (await notificationTargets()).find(item => item.id === targetId);
+    const capacity = asgardStorageCapacity(parent, [agent], saved.config.settings, Date.now(), saved.config.trackedVolumes);
+    parent.asgardEffectiveStorage = capacity.effective; parent.asgardProvisionedStorage = capacity.provisioned;
+    for (const time of [at, at + 31000]) {
+      parent.asgardEffectiveStorage.usagePercent = { ...m(80, time, "percent"), sampleObservedAt: new Date(time).toISOString() };
+      await recordNotificationObservations(target, [asgardStorageObservation(parent, saved.config, target, time, 1)], []);
+    }
+    const active = (await getDatabase().query("SELECT id,status,severity FROM notification_incident WHERE target_ref=$1 AND condition_key='metric:asgard-effective-disk'", [target.ref])).rows[0];
+    assert.equal(active.status, "active"); assert.equal(active.severity, "warning");
+    const notifications = await listNotifications({ limit: 10, read: "all", state: "all", highlights: "1", targetRef: target.ref });
+    assert.ok(notifications.highlights.some(item => item.incidentId === active.id && item.severity === "warning"));
+    assert.equal(notifications.events[0].metricContext.basis, "asgard-effective");
+    const lifecycle = (await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'", [target.ref])).rows[0];
+    await saveAsgardStorage(hostKey, { expectedRevision: 1, settings: { ...saved.config.settings, warningPercent: null } });
+    assert.equal((await getDatabase().query("SELECT status FROM notification_incident WHERE id=$1", [active.id])).rows[0].status, "cancelled");
+    assert.deepEqual((await getDatabase().query("SELECT epoch FROM notification_target_state WHERE target_ref=$1 AND condition_key='$lifecycle'", [target.ref])).rows[0], lifecycle);
+    await recordNotificationObservations(target, [asgardStorageObservation(parent, saved.config, target, at + 60000, 1)], []);
+    assert.equal((await getDatabase().query("SELECT count(*)::int n FROM notification_incident WHERE target_ref=$1 AND status='active'", [target.ref])).rows[0].n, 0);
+    await publish({ [keys.hosts]: [parent, agent], [keys.host(parent.hostKey)]: parent, [keys.overview]: { summary: emptySummary(), asgardSummary: { host: parent, vms: parent.vms } } });
+    process.env.PULSE_PUBLIC_HOSTS = "asgard-storage.example.test"; process.env.PULSE_DEMO_MODE = "0";
+    const response = await publicGet(new Request("http://asgard-storage.example.test/api/public/monitoring/hosts", { headers: { Host: "asgard-storage.example.test" } }), ["monitoring", "hosts"]);
+    assert.equal(response.status, 200); const publicHost = (await response.json()).data.find(item => item.hostKey === hostKey);
+    assert.ok(publicHost.asgardEffectiveStorage); assert.equal(publicHost.asgardProvisionedStorage, undefined); assert.equal(publicHost.vms[0].diskInventory, undefined);
+    const privateSettings = await publicGet(new Request(`http://asgard-storage.example.test/api/public/settings/asgard-storage/${hostKey}`, { headers: { Host: "asgard-storage.example.test" } }), ["settings", "asgard-storage", hostKey]);
+    assert.equal(privateSettings.status, 404);
+  } finally {
+    await getDatabase().query("DELETE FROM monitored_resource_config WHERE id=$1", [targetId]);
+    await getDatabase().query("DELETE FROM pulse_settings WHERE key IN ('asgardHostKey','monitoringScope','notifications',$1)", [`asgardStorage:${hostKey}`]);
+    for (const row of oldSettings) await getDatabase().query("INSERT INTO pulse_settings(key,value) VALUES($1,$2::jsonb)", [row.key, JSON.stringify(row.value)]);
+    if (previousPublicHosts === undefined) delete process.env.PULSE_PUBLIC_HOSTS; else process.env.PULSE_PUBLIC_HOSTS = previousPublicHosts;
+    if (previousDemo === undefined) delete process.env.PULSE_DEMO_MODE; else process.env.PULSE_DEMO_MODE = previousDemo;
+  }
+});

@@ -6,6 +6,7 @@ import { notificationListQuery, notificationChangesQuery, notificationHistoryQue
 import { listNotifications, notificationHistory, notificationDetail, notificationChanges, markNotificationsRead, dismissNotificationIncident } from "./read.ts";
 import { readWebhookSettings, saveWebhookSettings } from "./webhook-settings.ts";
 import { notificationSettings, saveNotificationSettings } from "./settings.ts";
+import { readIntegritySettings, saveIntegritySettings } from "../monitoring-health/store.ts";
 
 export async function readNotificationRoute(request: Request, segments: string[], scope: "public" | "private") {
   if (!segments.length) return listNotifications(queryParams(request, notificationListQuery.extend({ highlights: z.literal("1").optional() })), scope);
@@ -42,6 +43,7 @@ export function notificationSettingsGet(request: Request, context: Context) {
     if (!editor) throw new BffError(403, "editor_required");
     const { segments } = await context.params;
     if (segments?.join("/") === "webhook") return readWebhookSettings();
+    if (segments?.join("/") === "integrity") return readIntegritySettings();
     if (segments?.length) throw new BffError(404, "notification_not_found");
     return notificationSettings();
   });
@@ -50,6 +52,7 @@ export function notificationSettingsPut(request: Request, context: Context) {
   return protectedResponse(request, async () => {
     const segments = (await context.params).segments ?? [];
     if (segments.join("/") === "webhook") return saveWebhookSettings(await jsonBody(request));
+    if (segments.join("/") === "integrity") return saveIntegritySettings(await jsonBody(request));
     if (!segments.length) return saveNotificationSettings(await jsonBody(request, 512 * 1024));
     if (segments.length === 2 && segments[0] === "targets") return saveNotificationSettings(await jsonBody(request), segments[1]);
     throw new BffError(404, "notification_not_found");

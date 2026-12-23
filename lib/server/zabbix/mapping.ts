@@ -3,6 +3,7 @@ import type { Metric, Metrics } from "../../monitoring/contracts.ts";
 import { keyParts, metric, type ObservationContext } from "./observations.ts";
 import type { Binding } from "./bindings.ts";
 import type { Item } from "./types.ts";
+import { vmDiskConfigItem } from "./asgard-disks.ts";
 
 type Rule = { field: keyof Metrics; unit: Metric["unit"]; units: string[]; scale?: number; offset?: number; rate?: boolean };
 const rule = (field: keyof Metrics, unit: Metric["unit"], units: string[], scale = 1, offset = 0): Rule => ({ field, unit, units, scale, offset });
@@ -45,7 +46,7 @@ export function metricRule(item: Item): Rule | null {
   return result;
 }
 const scalar = new Set(["agent.ping", "zabbix", "proxmox.node.online", "proxmox.api.available", "proxmox.qemu.vmstatus", "proxmox.lxc.vmstatus", "docker.container_info.state.health", "docker.container_info.state.status", "docker.container_info.image", "docker.container_info.created", "docker.container_info.started", "docker.containers.running", "docker.containers.stopped", "docker.containers.total", "vm.memory.size"]);
-export function needsValue(item: Item) { return !!metricRule(item) || scalar.has(keyParts(item.key_).base); }
+export function needsValue(item: Item) { return !!metricRule(item) || scalar.has(keyParts(item.key_).base) || vmDiskConfigItem(item); }
 export function provisionedCpuMaster(item: Item, context: ObservationContext) {
   if (metricRule(item)?.field !== "provisionedCpuCount") return undefined;
   const master = context.byId.get(item.master_itemid);

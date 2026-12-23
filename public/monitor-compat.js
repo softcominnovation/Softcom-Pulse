@@ -562,7 +562,7 @@
       var state = incidentStates[node.getAttribute('data-incident-target')];
       if (state) {
         node.setAttribute('data-incident-state', state);
-        node.setAttribute('aria-description', state === 'error' ? 'Erro de monitoramento ativo' : 'Recuperação confirmada');
+        node.setAttribute('aria-description', state === 'error' ? 'Erro de monitoramento ativo' : state === 'attention' ? 'Alerta de ocupação ativo' : 'Recuperação confirmada');
       } else if (node.hasAttribute('data-incident-state')) {
         node.removeAttribute('data-incident-state');
         node.removeAttribute('aria-description');

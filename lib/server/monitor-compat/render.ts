@@ -26,6 +26,8 @@ import { pulseAlertTabIcon, pulseTabIcon } from "../../notifications/tab-icon.ts
 import { compatibleBlockTypography } from "./typography.generated.ts";
 import { compatibleMinicardLayout } from "../../dashboard/monitor-readability.ts";
 import { compatibleAssetUrl } from "./assets.ts";
+import { asgardCompactStorage } from "../../monitoring/asgard-storage.ts";
+import { integrityAsgardId } from "../../notifications/integrity.ts";
 
 export function escapeMonitorHtml(value: unknown) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
@@ -43,17 +45,17 @@ function heading(title: string, state = "", icon: MonitorIcon = "server") { retu
 function incidentAttrs(model: CompatibleMonitor, kind: string, id?: string | null) {
   if (!id) return "";
   const ref = kind + ":" + id;
-  return ` data-incident-target="${h(ref)}"${model.highlightTargets?.has(ref) ? ' data-incident-state="error" aria-description="Erro de monitoramento ativo"' : ''}`;
+  return ` data-incident-target="${h(ref)}"${model.highlightTargets?.has(ref) ? ' data-incident-state="error" aria-description="Erro de monitoramento ativo"' : model.highlightAttentionTargets?.has(ref) ? ' data-incident-state="attention" aria-description="Alerta de ocupação ativo"' : ''}`;
 }
 function panelFrame(title: string, body: string, foot = "", state = "", icon: MonitorIcon = "server", className = "", attrs = "") { return `<section${attrs} class="dashboard-panel${className ? ` ${className}` : ""}">${heading(title, state, icon)}${body}${foot ? `<footer class="panel-foot">${foot}</footer>` : ""}</section>`; }
 function panel(title: string, body: string, foot = "", state = "", icon: MonitorIcon = "server", attrs = "") { return panelFrame(title, `<div class="panel-content" tabindex="0" role="region" aria-label="Conteúdo de ${h(title)}">${body}</div>`, foot, state, icon, "", attrs); }
 function controlContent(icon: MonitorIcon, label: string) { return `${monitorIcon(icon)}<span data-control-label>${h(label)}</span>`; }
 function empty(text: string) { return `<p class="panel-empty">${h(text)}</p>`; }
-function reading(label: string, metric: Metric | undefined, stale: boolean, now: number, series = "cpu", currentOnly = false, context = "") {
+function reading(label: string, metric: Metric | undefined, stale: boolean, now: number, series = "cpu", currentOnly = false, context = "", fixedLabel = false) {
   context ||= metric?.memoryBasis ? memoryDescription(metric) : "";
   const valid = currentMetric(metric, stale, now) && (!currentOnly || metric?.unit === "percent"), old = isOld(metric, stale, now);
   const width = valid && metric?.unit === "percent" ? Math.min(100, Math.max(0, metric.value!)) : 0;
-  return `<div class="reading${old ? " metric-old" : ""}"${currentOnly || metric?.unit === "percent" ? ' data-usage-percent' : ""}${currentOnly ? ' data-current-only="true"' : ""}${expiry(metric?.validUntil)} title="${h(context ? context + " · " : "")}${h(old ? "Dado desatualizado · " : "")}${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${currentOnly && !valid ? "—" : h(metricValue(metric))}</strong><span class="metric-meter ${series}"><i style="width:${width}%"></i></span></div>`;
+  return `<div class="reading${old ? " metric-old" : ""}${fixedLabel ? " asgard-storage-reading" : ""}"${currentOnly || metric?.unit === "percent" ? ' data-usage-percent' : ""}${currentOnly ? ' data-current-only="true"' : ""}${expiry(metric?.validUntil)} title="${h(context ? context + " · " : "")}${h(old ? "Dado desatualizado · " : "")}${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${currentOnly && !valid ? "—" : h(metricValue(metric))}</strong><span class="metric-meter ${series}"><i style="width:${width}%"></i></span></div>`;
 }
 function rawMetric(label: string, metric: Metric | undefined, stale: boolean, now: number) { return `<div class="reading${isOld(metric, stale, now) ? " metric-old" : ""}"${expiry(metric?.validUntil)} title="${h(metric?.memoryBasis ? memoryDescription(metric) + " · " : "")}${h(stamp(metric?.observedAt))}"><span>${h(label)}</span><strong>${h(metricValue(metric))}</strong></div>`; }
 function percent(label: string, value: number | null, series = "cpu", missing = "Sem dados", validUntil?: string) {
@@ -148,11 +150,11 @@ function summaryBlock(data: Summary, options: OptionsByType["summary"], stale: b
 }
 function asgardPanel(model: CompatibleMonitor, data: AsgardSummary, block: PresentationBlock, stale: boolean, now: number) {
   const options = effectiveOptions({ ...block, type: "asgard_summary" }), host = data.host;
-  const attrs = incidentAttrs(model, "resource", data.resourceConfigId);
+  const attrs = data.resourceConfigId ? incidentAttrs(model, "resource", data.resourceConfigId) : incidentAttrs(model, "integrity", integrityAsgardId);
   if (!host) return panel("ASGARD · armazenamento & VMs", empty("Sem dados do hipervisor na coleta atual."), "", "", "server", attrs);
   const vms = selectVms(data.vms, options, stale, now);
   const hasDisk = data.vms.some(vm => vm.metrics.diskUsagePercent || vm.metrics.diskUsedBytes || vm.metrics.diskTotalBytes);
-  const metrics = `<div class="metric-grid asgard-metrics">${reading("CPU", host.metrics.cpuUsagePercent, stale, now)}${reading("RAM", host.metrics.memoryUsagePercent ?? host.metrics.memoryUsedBytes, stale, now, "memory")}${host.storages.map(storage => reading(storage.name, storage.metrics.diskUsagePercent ?? storage.metrics.diskUsedBytes, stale, now, "disk")).join("")}</div>`;
+  const metrics = `<div class="metric-grid asgard-metrics">${reading("CPU", host.metrics.cpuUsagePercent, stale, now)}${reading("RAM", host.metrics.memoryUsagePercent ?? host.metrics.memoryUsedBytes, stale, now, "memory")}${host.storages.map(storage => { const item = asgardCompactStorage(host, storage, stale, now); return reading(item.label, item.metric, stale, now, "disk", false, item.title, item.fixedLabel); }).join("")}</div>`;
   const rows = vms.map(vm => cells([`<strong>${h(vm.displayName ?? vm.name)}</strong>`, hostState(vm, stale, now), reading("", vm.metrics.cpuUsagePercent, stale, now), reading("", vmMemoryMetrics(vm).memoryUsagePercent ?? vmMemoryMetrics(vm).memoryUsedBytes, stale, now, "memory"), ...(hasDisk ? [reading("", vm.metrics.diskUsagePercent ?? vm.metrics.diskUsedBytes, stale, now, "disk")] : [])]));
   return panel(`${host.displayName ?? host.name} · armazenamento & VMs`, metrics + (rows.length ? table(["VM no Asgard", "Estado", "CPU", "RAM", ...(hasDisk ? ["Disco · hipervisor"] : [])], rows, options.visibleRows, "VMs dentro de ASGARD") : empty("Nenhuma VM corresponde ao filtro.")), `<span class="metric-legend"><span class="cpu">CPU</span><span class="memory">RAM</span><span class="disk">Disco</span></span><span>${number(data.vms.filter(vm => vm.state === "running" && !evidenceExpired(vm, stale, now)).length)} em execução de ${number(data.vms.length)} VMs</span>`, hostState(host, stale, now), "server", attrs);
 }

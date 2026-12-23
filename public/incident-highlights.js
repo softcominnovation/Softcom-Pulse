@@ -10,7 +10,10 @@
         if (recovered[ref] <= now) delete recovered[ref];
         else { states[ref] = 'recovered'; next = Math.min(next, recovered[ref]); }
       });
-      Object.keys(incidents).forEach(function (id) { states[incidents[id]] = 'error'; });
+      Object.keys(incidents).forEach(function (id) {
+        var item = incidents[id];
+        item.refs.forEach(function (ref) { if (states[ref] !== 'error') states[ref] = item.state; });
+      });
       if (next !== Infinity) timer = setTimeout(publish, next - now);
       paint(states);
     }
@@ -18,7 +21,7 @@
       replace: function (rows) {
         incidents = Object.create(null);
         recovered = Object.create(null);
-        rows.forEach(function (row) { incidents[row.incidentId] = row.targetRef; });
+        rows.forEach(function (row) { incidents[row.incidentId] = { refs: [row.targetRef].concat(row.targetRefs || []), state: row.severity === 'warning' ? 'attention' : 'error' }; });
         publish();
       },
       apply: function (changes, serverTime, maxAge) {
@@ -28,18 +31,21 @@
           if (!item) return;
           var ref = item.targetRef;
           if (change.payload.highlighted && item.status === 'active') {
-            if (incidents[item.id] === ref) return;
-            incidents[item.id] = ref;
-            delete recovered[ref];
+            var state = item.severity === 'warning' ? 'attention' : 'error';
+            var refs = [ref].concat(change.payload.targetRefs || []);
+            if (incidents[item.id] && incidents[item.id].refs.join('|') === refs.join('|') && incidents[item.id].state === state) return;
+            incidents[item.id] = { refs: refs, state: state };
+            refs.forEach(function (target) { delete recovered[target]; });
           } else if (incidents[item.id]) {
+            var oldRefs = incidents[item.id].refs;
             delete incidents[item.id];
             var age = serverTime - Date.parse(item.closedAt);
-            endings[ref] = item.status === 'resolved' && !item.dismissedAt && age >= 0 && age <= maxAge;
+            oldRefs.forEach(function (target) { endings[target] = item.status === 'resolved' && !item.dismissedAt && age >= 0 && age <= maxAge; });
           } else return;
           changed = true;
         });
         if (!changed) return;
-        Object.keys(incidents).forEach(function (id) { delete endings[incidents[id]]; });
+        Object.keys(incidents).forEach(function (id) { incidents[id].refs.forEach(function (ref) { delete endings[ref]; }); });
         Object.keys(endings).forEach(function (ref) {
           if (endings[ref] && wasVisible(ref)) recovered[ref] = Date.now() + 5000;
         });
@@ -50,7 +56,7 @@
   }
   function wasVisible(ref) {
     if (document.hidden) return false;
-    var nodes = document.querySelectorAll('[data-incident-state="error"]');
+    var nodes = document.querySelectorAll('[data-incident-state="error"],[data-incident-state="attention"]');
     for (var index = 0; index < nodes.length; index++) {
       if (nodes[index].getAttribute('data-incident-target') === ref && nodes[index].getClientRects().length) return true;
     }

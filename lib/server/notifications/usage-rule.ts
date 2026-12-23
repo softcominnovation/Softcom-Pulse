@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
 import { agentMonitoring, type CardMetric } from "../../config/agent-monitoring.ts";
+import { asgardStorageConfigSchema } from "../../config/asgard-storage.ts";
+export function asgardStorageUsageRule(value: unknown) {
+  const config = asgardStorageConfigSchema.safeParse(value).data;
+  return config?.settings.warningPercent != null ? createHash("sha256").update(JSON.stringify(config)).digest("hex") : null;
+}
 export function usageRule(value: unknown, metric: CardMetric) {
   const config = agentMonitoring(value);
   return createHash("sha256").update(JSON.stringify(config ? {

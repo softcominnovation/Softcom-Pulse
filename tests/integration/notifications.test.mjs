@@ -20,6 +20,9 @@ import { notificationSettings, saveNotificationSettings } from "../../lib/server
 import { sealEnvelope } from "../../lib/server/auth/envelope.ts";
 import { notificationsGet, notificationsPost, notificationSettingsGet, notificationSettingsPut } from "../../lib/server/notifications/handlers.ts";
 import { publicGet } from "../../lib/server/monitoring/public-handlers.ts";
+import { defaultIntegrityConfig, integritySettingKey } from "../../lib/notifications/integrity.ts";
+import { integrityTargetId, putSetting, recordIntegrityHeartbeat, registerIntegrityTargets } from "../../lib/server/monitoring-health/store.ts";
+import { monitoringIntegrityReport, superviseMonitoringHealth } from "../../lib/server/monitoring-health/supervisor.ts";
 
 const databaseName = `pulse_notifications_test_${process.pid}_${Date.now()}`;
 const original = process.env.DATABASE_URL;
@@ -45,6 +48,53 @@ after(async () => {
 beforeEach(async () => {
   await getDatabase().query("TRUNCATE notification_webhook_delivery; UPDATE notification_webhook SET active=false, url=NULL, secret=NULL, revision=1, cursor_revision=0, generation=gen_random_uuid()");
   await getDatabase().query("DELETE FROM external_service; DELETE FROM notification_event; DELETE FROM notification_incident; DELETE FROM notification_target_state; DELETE FROM notification_change; UPDATE notification_stream_state SET revision=0,minimum_revision=0,delivery_revision=1,maintained_at=NULL; UPDATE pulse_settings SET value='{\"schemaVersion\":1,\"revision\":1}' WHERE key='notifications'");
+  await getDatabase().query("DELETE FROM pulse_settings WHERE key LIKE 'monitoringHealth%'");
+});
+
+test("an absent Zabbix cycle is supervised independently, persisted and delivered as a critical event", async () => {
+  const db = getDatabase(), at = Date.now(), config = defaultIntegrityConfig();
+  config.revision = 1; config.settings.rules.zabbix.enabled = true; config.since.zabbix = at - 600000;
+  await putSetting(db, integritySettingKey, config);
+  await saveWebhookSettings({ expectedRevision: 1, active: true, url: "https://192.0.2.17/alerts", apiKey: "integrity-key" });
+  await recordIntegrityHeartbeat("collector", false, "zabbix_unavailable", at - 500000);
+  await recordIntegrityHeartbeat("collector", false, "zabbix_unavailable", at - 1000);
+  await superviseMonitoringHealth();
+  const active = await listNotifications(notificationListQuery.parse({ state: "active" }), "private");
+  assert.equal(active.events.length, 1);
+  assert.equal(active.events[0].messageCode, "integrity_zabbix");
+  assert.equal(active.events[0].criticalAtOccurrence, true);
+  assert.equal((await monitoringIntegrityReport()).status, "unavailable");
+  await enqueueWebhookEvents();
+  let body;
+  assert.equal(await deliverNextWebhook(new AbortController().signal, async (_url, key, _id, json) => { assert.equal(key, "integrity-key"); body = JSON.parse(json); return { status: 204 }; }), true);
+  assert.equal(body.schemaVersion, 1); assert.equal(body.error.code, "integrity_zabbix");
+  const target = (await notificationTargets()).find(candidate => candidate.ref === active.events[0].targetRef);
+  assert.ok(target); assert.equal(target.kind, "integrity");
+  const sample = async fingerprint => {
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const checkedAt = Date.now();
+    await recordNotificationObservations(target, [{ key: "integrity:zabbix", family: "integrity", source: "integrity", integrityRevision: 1, eventType: "unavailable", messageCode: "integrity_zabbix", observation: { epoch: target.epoch, fingerprint, checkedAt, observedAt: checkedAt, validUntil: checkedAt + 120000, state: "healthy", severity: "critical", sourceSeverity: null, confirmation: "sampled" } }], []);
+  };
+  await sample("fresh1"); assert.equal((await listNotifications(notificationListQuery.parse({ state: "active" }), "private")).counts.activeCount, 1);
+  await sample("fresh2"); assert.equal((await listNotifications(notificationListQuery.parse({ state: "active" }), "private")).counts.activeCount, 0);
+  await recordIntegrityHeartbeat("collector", true); assert.equal((await monitoringIntegrityReport()).status, "ok");
+  config.revision = 2; config.settings.rules.webhook.enabled = true; config.since.webhook = at;
+  await putSetting(db, integritySettingKey, config);
+  const id = integrityTargetId("webhook:delivery");
+  await notificationTransaction(client => registerIntegrityTargets(client, config, [{ id, label: "Entrega externa", enabled: true, identity: { rule: "webhook", key: "delivery" } }]));
+  const deliveryTarget = (await notificationTargets()).find(candidate => candidate.id === id);
+  const generation = (await db.query("SELECT generation FROM notification_webhook WHERE id=1")).rows[0].generation;
+  const deliveryFailure = async () => {
+    const checkedAt = Date.now();
+    await recordNotificationObservations(deliveryTarget, [{ key: "integrity:webhook", family: "integrity", source: "integrity", integrityRevision: 2, integrityWebhookGeneration: generation, eventType: "unavailable", messageCode: "integrity_webhook", observation: { epoch: deliveryTarget.epoch, fingerprint: `failed:${checkedAt}`, checkedAt, observedAt: checkedAt, validUntil: checkedAt + 120000, state: "unavailable", severity: "critical", sourceSeverity: null, confirmation: "explicit" } }], []);
+  };
+  await deliveryFailure();
+  assert.equal((await listNotifications(notificationListQuery.parse({ state: "active" }), "private")).counts.activeCount, 1);
+  await enqueueWebhookEvents();
+  assert.equal(await deliverNextWebhook(new AbortController().signal, async () => assert.fail("delivery failure must not recursively enqueue itself")), false);
+  await saveWebhookSettings({ expectedRevision: 2, active: true, url: "https://192.0.2.18/alerts" });
+  await deliveryFailure();
+  assert.equal((await listNotifications(notificationListQuery.parse({ state: "active" }), "private")).counts.activeCount, 0, "outdated destination must not reopen its incident");
 });
 async function target() {
   const id = randomUUID();
@@ -494,6 +544,9 @@ test("notification routes enforce private editor writes, public projection, host
   assert.equal((await publicGet(request(), ["settings", "notifications"])).status, 404);
   assert.equal((await publicGet(request(), ["settings", "notifications", "webhook"])).status, 404);
   assert.equal((await notificationSettingsGet(request(), context("webhook"))).status, 401);
+  assert.equal((await notificationSettingsGet(request(), context("integrity"))).status, 401);
+  assert.equal((await notificationSettingsGet(request("GET", undefined, "reader@example.test"), context("integrity"))).status, 403);
+  assert.equal((await notificationSettingsPut(request("PUT", {}, "reader@example.test"), context("integrity"))).status, 403);
   assert.equal((await notificationSettingsGet(request("GET", undefined, "reader@example.test"), context("webhook"))).status, 403);
   assert.equal((await notificationSettingsPut(request("PUT", {}, "reader@example.test"), context("webhook"))).status, 403);
   const webhook = await notificationSettingsPut(request("PUT", { expectedRevision: 1, active: true, url: endpoint, apiKey: "sentinel" }, "editor@example.test"), context("webhook"));

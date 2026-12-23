@@ -22,7 +22,7 @@ declare global {
 
 export function useIncidentAttributes() {
   const states = useContext(IncidentContext);
-  return (kind: AvailabilityCardKind, id?: string | null) => {
+  return (kind: AvailabilityCardKind | "integrity", id?: string | null) => {
     if (!id) return {};
     const ref = `${kind}:${id}`, state = states[ref];
     return {

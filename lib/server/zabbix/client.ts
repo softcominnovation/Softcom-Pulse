@@ -3,7 +3,7 @@ import axios from "axios";
 import { BffError } from "../bff.ts";
 import type { Rpc } from "./types.ts";
 
-const methods = new Set(["apiinfo.version", "host.get", "item.get", "problem.get", "trigger.get", "history.get", "trend.get", "template.get"]);
+const methods = new Set(["apiinfo.version", "host.get", "item.get", "problem.get", "trigger.get", "history.get", "trend.get", "template.get", "proxy.get"]);
 let requestId = 0;
 let running = 0;
 const waiters: (() => void)[] = [];

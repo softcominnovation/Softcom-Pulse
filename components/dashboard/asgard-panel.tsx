@@ -10,6 +10,7 @@ import { VmTable } from "@/components/infrastructure/host-panels";
 import { EvidenceTimeContext, MetricValue, Status } from "./metrics";
 import { ServiceTitle } from "./service-title";
 import { asgardCompactStorage } from "@/lib/monitoring/asgard-storage";
+import { integrityAsgardId } from "@/lib/notifications/integrity";
 
 function evidenceOld(vm: { evidence: VirtualMachine["evidence"] }, stale: boolean, now: number) {
   return stale || !vm.evidence.observedAt || !!vm.evidence.validUntil && Date.parse(vm.evidence.validUntil) < now;
@@ -21,7 +22,7 @@ export function AsgardPanel({ data, stale, detailed = false, options }: { data: 
   const visible = options ? selectVms(vms, options, stale, now) : vms;
   const running = vms.filter(vm => vm.state === "running" && !evidenceOld(vm, stale, now)).length;
   const unknown = vms.filter(vm => vm.state === "unknown" || evidenceOld(vm, stale, now)).length;
-  return <section {...incident("resource", data.resourceConfigId)} className={`dashboard-panel asgard-panel ${detailed ? "asgard-detailed" : "asgard-compact"}`} style={options ? { "--visible-rows": options.visibleRows } as CSSProperties : undefined}>
+  return <section {...(data.resourceConfigId ? incident("resource", data.resourceConfigId) : incident("integrity", integrityAsgardId))} className={`dashboard-panel asgard-panel ${detailed ? "asgard-detailed" : "asgard-compact"}`} style={options ? { "--visible-rows": options.visibleRows } as CSSProperties : undefined}>
     <div className="panel-heading"><Server aria-hidden="true" /><ServiceTitle status={host && <Status value={host.availability} stale={evidenceOld(host, stale, now)} />}><h2>{host?.displayName ?? host?.name ?? "Asgard"} · armazenamento & VMs</h2></ServiceTitle>{!detailed && host && <PlaceLink className="panel-link" href={`/asgard?hostKey=${encodeURIComponent(host.hostKey)}`} hideWhenClosed>Ver ASGARD<ArrowRight aria-hidden="true" /></PlaceLink>}</div>
     {!host ? <p className="panel-empty">Sem dados do hipervisor na coleta atual.</p> : <>
       <div className="asgard-content">

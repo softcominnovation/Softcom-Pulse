@@ -8,6 +8,7 @@ import { eventView } from "./views.ts";
 import { diagnosticSchema } from "./webhook-diagnostic.ts";
 import { webhookSecretContext } from "./webhook-settings.ts";
 import { postWebhook, webhookRetryMs } from "./webhook-transport.ts";
+import { recordIntegrityHeartbeat } from "../monitoring-health/store.ts";
 
 const batchSize = 100;
 
@@ -96,12 +97,20 @@ export async function deliverNextWebhook(signal: AbortSignal, send = postWebhook
 }
 
 export async function dispatchWebhooks(signal: AbortSignal) {
+  let lastHeartbeat = 0;
   while (!signal.aborted) {
+    let success = false, delivered = false;
     try {
-      if (await enqueueWebhookEvents(signal) && await deliverNextWebhook(signal)) continue;
+      delivered = await enqueueWebhookEvents(signal) && await deliverNextWebhook(signal);
+      success = true;
     } catch {
       if (!signal.aborted) console.error(JSON.stringify({ event: "notification_webhook_queue_unavailable" }));
     }
+    if (!signal.aborted && Date.now() - lastHeartbeat >= 15000) {
+      lastHeartbeat = Date.now();
+      await recordIntegrityHeartbeat("dispatcher", success, success ? null : "webhook_queue_unavailable", lastHeartbeat);
+    }
+    if (delivered) continue;
     await delay(5000, undefined, { signal }).catch(() => undefined);
   }
 }

@@ -3,6 +3,7 @@ import "server-only";
 import { diagnosticSchema } from "./webhook-diagnostic.ts";
 import type { NotificationEventView, NotificationIncidentView } from "../../notifications/contracts.ts";
 import { metricValue } from "../../dashboard/format.ts";
+import { notificationMessages, type NotificationMessageCode } from "../../notifications/contracts.ts";
 
 type Row = Record<string, unknown>;
 const date = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
@@ -14,6 +15,15 @@ export function notificationDescription(row: Row, privateRead: boolean): string 
   }
   const detail = diagnosticSchema.safeParse(row.diagnostic).data;
   const code = row.message_code;
+  if (String(code).startsWith("integrity_")) {
+    const base = notificationMessages[code as NotificationMessageCode];
+    const reasons: Record<string, string> = { vm_stopped: "VM esperada em execução foi informada como parada", proxy_contact: "Último contato com o servidor Zabbix vencido", proxy_metrics_stale: "Hosts do mesmo Proxy sem evidência atual; estado do Proxy não confirmado", multiple_vms: "Falha de disponibilidade ou perda de métricas em várias VMs", worker_heartbeat: "Sem confirmação recente de execução", metrics_stale: "Sem evidência periódica atual", zabbix_unavailable: "Falha de rede ou prazo da consulta", zabbix_response_invalid: "Resposta da API inválida", cache_unavailable: "Cache de coleta indisponível", monitoring_inventory_too_large: "Inventário excedeu o limite de coleta", collection_failed: "Falha no ciclo de coleta", webhook_queue_unavailable: "Fila de entrega indisponível", http_error: "Erro HTTP no destino", timeout: "Prazo de entrega excedido", network_error: "Falha de rede durante a entrega" };
+    const parts = [base, detail?.integrityReason && reasons[detail.integrityReason]];
+    if (detail?.affectedCount) parts.push(`${detail.affectedCount} recursos afetados`);
+    if (detail?.lastEvidenceAt) parts.push(`Última evidência: ${new Date(detail.lastEvidenceAt).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })}`);
+    if (privateRead && detail?.affectedNames?.length) parts.push(detail.affectedNames.join(", "));
+    return parts.filter(Boolean).join(" · ");
+  }
   if (code === "problem") {
     if (privateRead && detail?.title) return "Zabbix · " + detail.title;
     const subjects = { container_health: "saúde do container", container_state: "estado do container", filesystem: "sistema de arquivos", memory: "memória", cpu: "CPU", agent: "disponibilidade do Agent" };

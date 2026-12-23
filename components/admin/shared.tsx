@@ -11,6 +11,7 @@ export function errorText(error: unknown) {
   const code = isAxiosError(error) ? error.response?.data?.error?.code : "";
   const messages: Record<string, string> = {
     asgard_storage_unavailable: "Aguarde uma leitura atual do ASGARD e do local-lvm para alterar a seleção ou ativar o alerta.",
+    monitoring_health_vm_unavailable: "A VM selecionada deixou de estar disponível no inventário. Recarregue a configuração e tente novamente.",
     asgard_storage_incomplete: "Confirme os volumes do local-lvm e exclua as VMs que não devem participar. O alerta precisa de uma leitura completa e atual.",
     asgard_storage_context_changed: "O inventário do ASGARD mudou. Reabra a configuração e confira a seleção. Seu rascunho foi preservado.",
     agent_monitoring_unavailable: "Aguarde uma leitura atual e um vínculo único entre a VM e o Agent para ativar regras ou alterar volumes.",

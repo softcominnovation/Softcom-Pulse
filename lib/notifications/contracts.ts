@@ -4,6 +4,7 @@ import { notificationDateSchema, notificationDay, notificationDateError } from "
 import { notificationTargetRefSchema, type NotificationSeverity, type NotificationSound, type NotificationEventType, notificationRuntime } from "./policy.ts";
 
 export const notificationMessages = {
+  integrity_asgard: "ASGARD sem métricas atuais", integrity_zabbix: "Falha na comunicação com o Zabbix", integrity_collection: "Zabbix sem métricas atuais", integrity_proxy: "Proxy Zabbix sem contato", integrity_storage: "Storage sem métricas atuais", integrity_vm: "VM crítica sem métricas ou indisponível", integrity_group: "Indisponibilidade simultânea de VMs", integrity_worker: "Processo de monitoramento sem atividade válida", integrity_webhook: "Falha persistente no envio externo de notificações",
   usage_cpu: "CPU acima do limite", usage_memory: "RAM acima do limite", usage_disk: "Disco da VM acima do limite", usage_asgard_disk: "ASGARD · uso efetivo das VMs acima do limite", usage_recovered: "Uso normalizado",
   unavailable: "Serviço indisponível", attention: "Serviço requer atenção", authorization: "Falha de autorização na consulta",
   invalid_response: "Resposta do monitor inválida", connection: "Falha ao consultar o serviço", problem: "Problema ativo no monitoramento",
@@ -29,7 +30,7 @@ export type NotificationEventView = {
 };
 export type NotificationCounts = { unreadCount: number; activeCount: number };
 export type NotificationSourceHealth = { source: "zabbix" | "probe" | "vps" | "signal"; lastCheckedAt: string | null; status: "receiving" | "stale" | "awaiting" };
-export type HighlightedIncident = { incidentId: string; targetRef: string; severity?: "warning" };
+export type HighlightedIncident = { incidentId: string; targetRef: string; targetRefs?: string[]; severity?: "warning" };
 export type NotificationSnapshot = {
   highlights?: HighlightedIncident[];
   events: NotificationEventView[]; incidents: NotificationIncidentView[]; counts: NotificationCounts;
@@ -37,7 +38,7 @@ export type NotificationSnapshot = {
   runtime: ReturnType<typeof notificationRuntime>;
   sources: NotificationSourceHealth[];
 };
-export type NotificationChangeView = { revision: string; kind: string; payload: { highlighted?: boolean; event?: NotificationEventView; incident?: NotificationIncidentView; ids?: string[] } };
+export type NotificationChangeView = { revision: string; kind: string; payload: { highlighted?: boolean; targetRefs?: string[]; event?: NotificationEventView; incident?: NotificationIncidentView; ids?: string[] } };
 export type NotificationChanges = {
   changes: NotificationChangeView[]; nextCursor: string; hasMore: boolean; windowEnd: string; streamRevision: string;
   counts: NotificationCounts | null; runtime: ReturnType<typeof notificationRuntime>; serverTime: string;

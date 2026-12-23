@@ -8,6 +8,8 @@ import { getCache } from "../lib/server/cache.ts";
 import { getPrisma } from "../lib/server/prisma.ts";
 import { dispatchWebhooks } from "../lib/server/notifications/webhook-dispatch.ts";
 import { BffError } from "../lib/server/bff.ts";
+import { recordIntegrityHeartbeat } from "../lib/server/monitoring-health/store.ts";
+import { superviseMonitoringHealth } from "../lib/server/monitoring-health/supervisor.ts";
 
 export function createProbeCycle(run = runProbeCycle) {
   let active: Promise<boolean> | null = null;
@@ -52,6 +54,7 @@ export async function runProbe(once = false) {
       const started = Date.now();
       await lease.query("SELECT 1");
       const success = await cycle(shutdown.signal);
+      if (!once && !shutdown.signal.aborted) { await recordIntegrityHeartbeat("probe", success); await superviseMonitoringHealth(); }
       lastPurge = await runProbeMaintenance(shutdown.signal, lastPurge).catch(() => lastPurge);
       console.log(JSON.stringify({ event: "probe_cycle", success, durationMs: Date.now() - started }));
       if (once) { if (!success) process.exitCode = 1; break; }

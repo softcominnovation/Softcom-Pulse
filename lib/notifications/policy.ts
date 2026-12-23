@@ -13,6 +13,7 @@ export const notificationVisualGapMs = 10_000;
 export const notificationSettingKey = "notifications";
 
 export const notificationTargetRefSchema = z.string().max(60).refine(value => {
+  if (/^integrity:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) return true;
   const ref = parseAvailabilityCardRef(value);
   return ref !== null && formatAvailabilityCardRef(ref) === value;
 }, "Referência de serviço inválida.");

@@ -27,6 +27,7 @@ import { compatibleBlockTypography } from "./typography.generated.ts";
 import { compatibleMinicardLayout } from "../../dashboard/monitor-readability.ts";
 import { compatibleAssetUrl } from "./assets.ts";
 import { asgardCompactStorage } from "../../monitoring/asgard-storage.ts";
+import { integrityAsgardId } from "../../notifications/integrity.ts";
 
 export function escapeMonitorHtml(value: unknown) {
   return String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
@@ -149,7 +150,7 @@ function summaryBlock(data: Summary, options: OptionsByType["summary"], stale: b
 }
 function asgardPanel(model: CompatibleMonitor, data: AsgardSummary, block: PresentationBlock, stale: boolean, now: number) {
   const options = effectiveOptions({ ...block, type: "asgard_summary" }), host = data.host;
-  const attrs = incidentAttrs(model, "resource", data.resourceConfigId);
+  const attrs = data.resourceConfigId ? incidentAttrs(model, "resource", data.resourceConfigId) : incidentAttrs(model, "integrity", integrityAsgardId);
   if (!host) return panel("ASGARD · armazenamento & VMs", empty("Sem dados do hipervisor na coleta atual."), "", "", "server", attrs);
   const vms = selectVms(data.vms, options, stale, now);
   const hasDisk = data.vms.some(vm => vm.metrics.diskUsagePercent || vm.metrics.diskUsedBytes || vm.metrics.diskTotalBytes);

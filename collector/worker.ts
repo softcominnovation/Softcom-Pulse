@@ -10,8 +10,10 @@ import { getCache } from "../lib/server/cache.ts";
 import { getPrisma } from "../lib/server/prisma.ts";
 import { zabbixCall } from "../lib/server/zabbix/client.ts";
 import { BffError } from "../lib/server/bff.ts";
+import { recordIntegrityHeartbeat } from "../lib/server/monitoring-health/store.ts";
+import { superviseMonitoringHealth } from "../lib/server/monitoring-health/supervisor.ts";
 
-export function createCycle(dependencies = { collect: collectSnapshots, publish: publishSnapshots, publishDiscovery: publishAgentDiscovery, fail: markSyncFailure }) {
+export function createCycle(dependencies = { collect: collectSnapshots, publish: publishSnapshots, publishDiscovery: publishAgentDiscovery, fail: markSyncFailure }, report?: (success: boolean, code?: string) => Promise<void>) {
   let active: Promise<boolean> | null = null;
   let cycleIndex = 0;
   const everyN = discoveryEveryNCycles();
@@ -30,10 +32,12 @@ export function createCycle(dependencies = { collect: collectSnapshots, publish:
           console.error(JSON.stringify({ event: "agent_discovery_publish_failed", error: code }));
         });
         if (notify) await notify().catch(() => console.error(JSON.stringify({ event: "notification_collection_failed" })));
+        await report?.(true);
         return true;
       } catch (error) {
         const code = error instanceof BffError ? error.code : "collection_failed";
         await dependencies.fail(code, lastAttemptAt).catch(() => {});
+        await report?.(false, code);
         return false;
       } finally { active = null; }
     })();
@@ -54,11 +58,12 @@ export async function runCollector(once = false) {
     const version = await zabbixCall<string>("apiinfo.version", {}, shutdown.signal);
     if (!/^7\.0\.\d+$/.test(version)) throw new BffError(503, "zabbix_version_unsupported");
     console.log(JSON.stringify({ event: "collector_started", zabbixVersion: version }));
-    const cycle = createCycle();
+    const cycle = createCycle(undefined, once ? undefined : (success, code) => recordIntegrityHeartbeat("collector", success, code ?? null));
     do {
       const started = Date.now();
       await lease.query("SELECT 1");
       const success = await cycle(AbortSignal.any([shutdown.signal, AbortSignal.timeout(25000)]));
+      if (!once && !shutdown.signal.aborted) await superviseMonitoringHealth();
       if (success && !shutdown.signal.aborted) await maintainNotifications();
       console.log(JSON.stringify({ event: "collector_cycle", success, durationMs: Date.now() - started }));
       if (once) { if (!success) process.exitCode = 1; break; }
@@ -67,6 +72,7 @@ export async function runCollector(once = false) {
   } catch (error) {
     const code = error instanceof BffError ? error.code : "collector_failed";
     if (code !== "collector_already_running") await markSyncFailure(code).catch(() => {});
+    if (!once && code !== "collector_already_running") await recordIntegrityHeartbeat("collector", false, code);
     console.error(JSON.stringify({ event: "collector_stopped", error: code }));
     process.exitCode = 1;
   } finally {
